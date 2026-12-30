@@ -1,6 +1,5 @@
 /*
- * Copyright 2012 Matt Corallo
- * Copyright 2015 Andreas Schildbach
+ * Copyright by the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,7 +18,6 @@ package org.bitcoinj.core;
 
 import com.google.common.base.MoreObjects;
 import org.bitcoinj.base.Sha256Hash;
-import org.bitcoinj.base.VarInt;
 import org.bitcoinj.base.internal.Buffers;
 import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.crypto.ECKey;
@@ -27,8 +25,7 @@ import org.bitcoinj.script.Script;
 import org.bitcoinj.script.ScriptChunk;
 import org.bitcoinj.script.ScriptPattern;
 
-import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -55,7 +52,7 @@ import static org.bitcoinj.base.internal.Preconditions.checkArgument;
  * 
  * <p>Instances of this class are not safe for use by multiple threads.</p>
  */
-public class BloomFilter extends BaseMessage {
+public class BloomFilter implements Message {
     /** The BLOOM_UPDATE_* constants control when the bloom filter is auto-updated by the peer using
         it as a filter, either never, for all outputs or only for P2PK outputs (default) */
     public enum BloomUpdate {
@@ -66,9 +63,9 @@ public class BloomFilter extends BaseMessage {
     }
     
     private byte[] data;
-    private long hashFuncs;
-    private int nTweak;
-    private byte nFlags;
+    private final long hashFuncs;
+    private final int nTweak;
+    private final byte nFlags;
 
     // Same value as Bitcoin Core
     // A filter of 20,000 items and a false positive rate of 0.1% or one of 10,000 items and 0.0001% is just under 36,000 bytes
@@ -138,8 +135,8 @@ public class BloomFilter extends BaseMessage {
         size = max(1, min(size, (int) MAX_FILTER_SIZE * 8) / 8);
         data = new byte[size];
         // Optimal number of hash functions for a given filter size and element count.
-        hashFuncs = (int)(data.length * 8 / (double)elements * log(2));
-        hashFuncs = max(1, min(hashFuncs, MAX_HASH_FUNCS));
+        long numHashFuncs = (int)(data.length * 8 / (double)elements * log(2));
+        this.hashFuncs = max(1, min(numHashFuncs, MAX_HASH_FUNCS));
         this.nTweak = randomNonce;
         this.nFlags = (byte)(0xff & updateFlag.ordinal());
     }
@@ -167,16 +164,21 @@ public class BloomFilter extends BaseMessage {
         return helper.toString();
     }
 
-    /**
-     * Serializes this message to the provided stream. If you just want the raw bytes use bitcoinSerialize().
-     */
     @Override
-    protected void bitcoinSerializeToStream(OutputStream stream) throws IOException {
-        stream.write(VarInt.of(data.length).serialize());
-        stream.write(data);
-        ByteUtils.writeInt32LE(hashFuncs, stream);
-        ByteUtils.writeInt32LE(nTweak, stream);
-        stream.write(nFlags);
+    public int messageSize() {
+        return Buffers.lengthPrefixedBytesSize(data) +
+                4 + // hashFuncs
+                4 + // nTweak
+                1; // nFlags
+    }
+
+    @Override
+    public ByteBuffer write(ByteBuffer buf) throws BufferOverflowException {
+        Buffers.writeLengthPrefixedBytes(buf, data);
+        ByteUtils.writeInt32LE(hashFuncs, buf);
+        ByteUtils.writeInt32LE(nTweak, buf);
+        buf.put(nFlags);
+        return buf;
     }
 
     private static int rotateLeft32(int x, int r) {
@@ -327,7 +329,7 @@ public class BloomFilter extends BaseMessage {
      * filtered block already has the matched transactions associated with it.
      */
     public synchronized FilteredBlock applyAndUpdate(Block block) {
-        List<Transaction> txns = block.getTransactions();
+        List<Transaction> txns = block.transactions();
         List<Sha256Hash> txHashes = new ArrayList<>(txns.size());
         List<Transaction> matched = new ArrayList<>();
         byte[] bits = new byte[(int) Math.ceil(txns.size() / 8.0)];
@@ -340,7 +342,7 @@ public class BloomFilter extends BaseMessage {
             }
         }
         PartialMerkleTree pmt = PartialMerkleTree.buildFromLeaves(bits, txHashes);
-        FilteredBlock filteredBlock = new FilteredBlock(block.cloneAsHeader(), pmt);
+        FilteredBlock filteredBlock = new FilteredBlock(block.asHeader(), pmt);
         for (Transaction transaction : matched)
             filteredBlock.provideTransaction(transaction);
         return filteredBlock;
@@ -356,7 +358,7 @@ public class BloomFilter extends BaseMessage {
             for (ScriptChunk chunk : script.chunks()) {
                 if (!chunk.isPushData())
                     continue;
-                if (contains(chunk.data)) {
+                if (contains(chunk.pushData())) {
                     boolean isSendingToPubKeys = ScriptPattern.isP2PK(script) || ScriptPattern.isSentToMultisig(script);
                     if (flag == BloomUpdate.UPDATE_ALL || (flag == BloomUpdate.UPDATE_P2PUBKEY_ONLY && isSendingToPubKeys))
                         insert(output.getOutPointFor());
@@ -370,7 +372,7 @@ public class BloomFilter extends BaseMessage {
                 return true;
             }
             for (ScriptChunk chunk : input.getScriptSig().chunks()) {
-                if (chunk.isPushData() && contains(chunk.data))
+                if (chunk.isPushData() && contains(chunk.pushData()))
                     return true;
             }
         }

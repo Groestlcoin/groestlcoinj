@@ -23,12 +23,14 @@ import org.bitcoinj.base.LegacyAddress;
 import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.params.Networks;
 import org.bitcoinj.testing.MockAltNetworkParams;
+import org.jspecify.annotations.Nullable;
 import org.junit.Test;
 
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Locale;
+import java.util.Objects;
 
 import static org.bitcoinj.base.Coin.CENT;
 import static org.bitcoinj.base.Coin.parseCoin;
@@ -39,7 +41,7 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class BitcoinURITest {
-    private BitcoinURI testObject = null;
+    @Nullable private BitcoinURI testObject = null;
 
     private static final BitcoinNetwork MAINNET = BitcoinNetwork.MAINNET;
     private static final BitcoinNetwork TESTNET = BitcoinNetwork.TESTNET;
@@ -50,15 +52,15 @@ public class BitcoinURITest {
     @Test
     public void of_anyNetwork() throws Exception {
         BitcoinURI uri1 = BitcoinURI.of("groestlcoin:" + MAINNET_GOOD_ADDRESS);
-        assertEquals(BitcoinNetwork.MAINNET, uri1.getAddress().network());
+        assertEquals(BitcoinNetwork.MAINNET, Objects.requireNonNull(uri1.getAddress()).network());
         BitcoinURI uri2 = BitcoinURI.of("groestlcoin:" + MAINNET_GOOD_SEGWIT_ADDRESS);
-        assertEquals(BitcoinNetwork.MAINNET, uri2.getAddress().network());
+        assertEquals(BitcoinNetwork.MAINNET, Objects.requireNonNull(uri2.getAddress()).network());
         BitcoinURI uri3 = BitcoinURI.of("groestlcoin:mjNrWmeWu9nkqrXKFufVvtKya13E89fa8r");
-        assertEquals(BitcoinNetwork.TESTNET, uri3.getAddress().network());
+        assertEquals(BitcoinNetwork.TESTNET, Objects.requireNonNull(uri3.getAddress()).network());
         BitcoinURI uri4 = BitcoinURI.of("groestlcoin:tgrs1qy2lg7uqh56q6trvl2eh6qmrlxpzysank09q2xs");
-        assertEquals(BitcoinNetwork.TESTNET, uri4.getAddress().network());
+        assertEquals(BitcoinNetwork.TESTNET, Objects.requireNonNull(uri4.getAddress()).network());
         BitcoinURI uri5 = BitcoinURI.of("GROESTLCOIN:TGRS1QY2LG7UQH56Q6TRVL2EH6QMRLXPZYSANK09Q2XS");
-        assertEquals(BitcoinNetwork.TESTNET, uri5.getAddress().network());
+        assertEquals(BitcoinNetwork.TESTNET, Objects.requireNonNull(uri5.getAddress()).network());
     }
 
     @Test
@@ -71,12 +73,10 @@ public class BitcoinURITest {
         // example with spaces, ampersand and plus
         assertEquals("groestlcoin:" + MAINNET_GOOD_ADDRESS + "?amount=12.34&label=Hello%20World&message=Mess%20%26%20age%20%2B%20hope", BitcoinURI.convertToBitcoinURI(goodAddress, parseCoin("12.34"), "Hello World", "Mess & age + hope"));
 
-
         // no amount, label present, message present
         assertEquals("groestlcoin:" + MAINNET_GOOD_ADDRESS + "?label=Hello&message=glory", BitcoinURI.convertToBitcoinURI(goodAddress, null, "Hello", "glory"));
         
         // amount present, no label, message present
-
         assertEquals("groestlcoin:" + MAINNET_GOOD_ADDRESS + "?amount=0.1&message=glory", BitcoinURI.convertToBitcoinURI(goodAddress, parseCoin("0.1"), null, "glory"));
         assertEquals("groestlcoin:" + MAINNET_GOOD_ADDRESS + "?amount=0.1&message=glory", BitcoinURI.convertToBitcoinURI(goodAddress, parseCoin("0.1"), "", "glory"));
 
@@ -87,7 +87,6 @@ public class BitcoinURITest {
         // amount present, no label, no message
         assertEquals("groestlcoin:" + MAINNET_GOOD_ADDRESS + "?amount=1000", BitcoinURI.convertToBitcoinURI(goodAddress, parseCoin("1000"), null, null));
         assertEquals("groestlcoin:" + MAINNET_GOOD_ADDRESS + "?amount=1000", BitcoinURI.convertToBitcoinURI(goodAddress, parseCoin("1000"), "", ""));
-
         
         // no amount, label present, no message
         assertEquals("groestlcoin:" + MAINNET_GOOD_ADDRESS + "?label=Hello", BitcoinURI.convertToBitcoinURI(goodAddress, null, "Hello", null));
@@ -123,7 +122,7 @@ public class BitcoinURITest {
     @Test
     public void testGood_legacy() throws BitcoinURIParseException {
         testObject = BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_ADDRESS, MAINNET);
-        assertEquals(MAINNET_GOOD_ADDRESS, testObject.getAddress().toString());
+        assertEquals(MAINNET_GOOD_ADDRESS, Objects.requireNonNull(testObject.getAddress()).toString());
         assertNull("Unexpected amount", testObject.getAmount());
         assertNull("Unexpected label", testObject.getLabel());
         assertEquals("Unexpected label", 20, testObject.getAddress().getHash().length);
@@ -132,7 +131,7 @@ public class BitcoinURITest {
     @Test
     public void testGood_uppercaseScheme() throws BitcoinURIParseException {
         testObject = BitcoinURI.of(BITCOIN_SCHEME.toUpperCase(Locale.US) + ":" + MAINNET_GOOD_ADDRESS, MAINNET);
-        assertEquals(MAINNET_GOOD_ADDRESS, testObject.getAddress().toString());
+        assertEquals(MAINNET_GOOD_ADDRESS, Objects.requireNonNull(testObject.getAddress()).toString());
         assertNull("Unexpected amount", testObject.getAmount());
         assertNull("Unexpected label", testObject.getLabel());
         assertEquals("Unexpected label", 20, testObject.getAddress().getHash().length);
@@ -141,7 +140,7 @@ public class BitcoinURITest {
     @Test
     public void testGood_segwit() throws BitcoinURIParseException {
         testObject = BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_SEGWIT_ADDRESS, MAINNET);
-        assertEquals(MAINNET_GOOD_SEGWIT_ADDRESS, testObject.getAddress().toString());
+        assertEquals(MAINNET_GOOD_SEGWIT_ADDRESS, Objects.requireNonNull(testObject.getAddress()).toString());
         assertNull("Unexpected amount", testObject.getAmount());
         assertNull("Unexpected label", testObject.getLabel());
     }
@@ -168,14 +167,14 @@ public class BitcoinURITest {
             testObject = BitcoinURI.of(BITCOIN_SCHEME + "|" + MAINNET_GOOD_ADDRESS, MAINNET);
             fail("Expecting BitcoinURIParseException");
         } catch (BitcoinURIParseException e) {
-            assertTrue(e.getMessage().contains("Bad URI syntax"));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("Bad URI syntax"));
         }
 
         try {
             testObject = BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_ADDRESS + "\\", MAINNET);
             fail("Expecting BitcoinURIParseException");
         } catch (BitcoinURIParseException e) {
-            assertTrue(e.getMessage().contains("Bad URI syntax"));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("Bad URI syntax"));
         }
 
         // Separator without field
@@ -183,7 +182,7 @@ public class BitcoinURITest {
             testObject = BitcoinURI.of(BITCOIN_SCHEME + ":", MAINNET);
             fail("Expecting BitcoinURIParseException");
         } catch (BitcoinURIParseException e) {
-            assertTrue(e.getMessage().contains("Bad URI syntax"));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("Bad URI syntax"));
         }
     }
 
@@ -208,7 +207,7 @@ public class BitcoinURITest {
             testObject = BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_ADDRESS, TESTNET);
             fail("Expecting BitcoinURIParseException");
         } catch (BitcoinURIParseException e) {
-            assertTrue(e.getMessage().contains("Bad address"));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("Bad address"));
         }
     }
 
@@ -223,17 +222,17 @@ public class BitcoinURITest {
         // Test the decimal parsing
         testObject = BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_ADDRESS
                 + "?amount=6543210.12345678", MAINNET);
-        assertEquals("654321012345678", testObject.getAmount().toString());
+        assertEquals("654321012345678", Objects.requireNonNull(testObject.getAmount()).toString());
 
         // Test the decimal parsing
         testObject = BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_ADDRESS
                 + "?amount=.12345678", MAINNET);
-        assertEquals("12345678", testObject.getAmount().toString());
+        assertEquals("12345678", Objects.requireNonNull(testObject.getAmount()).toString());
 
         // Test the integer parsing
         testObject = BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_ADDRESS
                 + "?amount=6543210", MAINNET);
-        assertEquals("654321000000000", testObject.getAmount().toString());
+        assertEquals("654321000000000", Objects.requireNonNull(testObject.getAmount()).toString());
 
         // the maximum amount
         testObject = BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_ADDRESS
@@ -309,7 +308,7 @@ public class BitcoinURITest {
         testObject = BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_ADDRESS
                 + "?amount=6543210&label=Hello%20World&message=Be%20well", MAINNET);
         assertEquals(
-                "BitcoinURI['amount'='654321000000000','label'='Hello World','message'='Be well','address'='"+"Fbvi6bnjhAjghrwk76S8auXu3qFkj4iMrf"+"']",
+                "BitcoinURI['amount'='654321000000000','label'='Hello World','message'='Be well','address'='Fbvi6bnjhAjghrwk76S8auXu3qFkj4iMrf']",
                 testObject.toString());
     }
 
@@ -324,7 +323,7 @@ public class BitcoinURITest {
                     + "?amount=", MAINNET);
             fail("Expecting BitcoinURIParseException");
         } catch (BitcoinURIParseException e) {
-            assertTrue(e.getMessage().contains("amount"));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("amount"));
         }
 
         // Non-decimal (BIP 21)
@@ -333,7 +332,7 @@ public class BitcoinURITest {
                     + "?amount=12X4", MAINNET);
             fail("Expecting BitcoinURIParseException");
         } catch (BitcoinURIParseException e) {
-            assertTrue(e.getMessage().contains("amount"));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("amount"));
         }
     }
 
@@ -359,7 +358,7 @@ public class BitcoinURITest {
                     + "?address=aardvark", MAINNET);
             fail("Expecting BitcoinURIParseException");
         } catch (BitcoinURIParseException e) {
-            assertTrue(e.getMessage().contains("address"));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("address"));
         }
     }
 
@@ -390,7 +389,7 @@ public class BitcoinURITest {
                     + "?aardvark", MAINNET);
             fail("Expecting BitcoinURIParseException");
         } catch (BitcoinURIParseException e) {
-            assertTrue(e.getMessage().contains("no separator"));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("no separator"));
         }
 
         // Unknown and required field
@@ -399,7 +398,7 @@ public class BitcoinURITest {
                     + "?req-aardvark=true", MAINNET);
             fail("Expecting BitcoinURIParseException");
         } catch (BitcoinURIParseException e) {
-            assertTrue(e.getMessage().contains("req-aardvark"));
+            assertTrue(e.getMessage() != null && e.getMessage().contains("req-aardvark"));
         }
     }
 
@@ -408,9 +407,8 @@ public class BitcoinURITest {
         // Check we can parse the incorrectly formatted URIs produced by blockchain.info and its iPhone app.
         String str = "groestlcoin://Fbvi6bnjhAjghrwk76S8auXu3qFkj4iMrf?amount=0.01000000";
         BitcoinURI uri = BitcoinURI.of(str);
-        assertEquals("Fbvi6bnjhAjghrwk76S8auXu3qFkj4iMrf", uri.getAddress().toString());
+        assertEquals("Fbvi6bnjhAjghrwk76S8auXu3qFkj4iMrf", Objects.requireNonNull(uri.getAddress()).toString());
         assertEquals(CENT, uri.getAmount());
-
     }
 
     @Test(expected = BitcoinURIParseException.class)
@@ -430,38 +428,5 @@ public class BitcoinURITest {
         BigDecimal tooLargeByOne = new BigDecimal(Long.MAX_VALUE).add(BigDecimal.ONE);
         BitcoinURI.of(BITCOIN_SCHEME + ":" + MAINNET_GOOD_ADDRESS
                 + "?amount=" + tooLargeByOne.movePointLeft(8), MAINNET);
-    }
-
-    @Test
-    public void testPaymentProtocolReq() throws Exception {
-        // Non-backwards compatible form ...
-        BitcoinURI uri = BitcoinURI.of("groestlcoin:?r=https%3A%2F%2Fbitcoincore.org%2F%7Egavin%2Ff.php%3Fh%3Db0f02e7cea67f168e25ec9b9f9d584f9", TESTNET);
-        assertEquals("https://bitcoincore.org/~gavin/f.php?h=b0f02e7cea67f168e25ec9b9f9d584f9", uri.getPaymentRequestUrl());
-        assertEquals(Collections.singletonList("https://bitcoincore.org/~gavin/f.php?h=b0f02e7cea67f168e25ec9b9f9d584f9"),
-                uri.getPaymentRequestUrls());
-        assertNull(uri.getAddress());
-    }
-
-    @Test
-    public void testMultiplePaymentProtocolReq() throws Exception {
-        BitcoinURI uri = BitcoinURI.of("groestlcoin:?r=https%3A%2F%2Fbitcoincore.org%2F%7Egavin&r1=bt:112233445566", MAINNET);
-        assertEquals(Arrays.asList("bt:112233445566", "https://bitcoincore.org/~gavin"), uri.getPaymentRequestUrls());
-        assertEquals("https://bitcoincore.org/~gavin", uri.getPaymentRequestUrl());
-    }
-
-    @Test
-    public void testNoPaymentProtocolReq() throws Exception {
-        BitcoinURI uri = BitcoinURI.of("groestlcoin:" + MAINNET_GOOD_ADDRESS, MAINNET);
-        assertNull(uri.getPaymentRequestUrl());
-        assertEquals(Collections.emptyList(), uri.getPaymentRequestUrls());
-        assertNotNull(uri.getAddress());
-    }
-
-    @Test
-    public void testUnescapedPaymentProtocolReq() throws Exception {
-        BitcoinURI uri = BitcoinURI.of("groestlcoin:?r=https://merchant.com/pay.php?h%3D2a8628fc2fbe", TESTNET);
-        assertEquals("https://merchant.com/pay.php?h=2a8628fc2fbe", uri.getPaymentRequestUrl());
-        assertEquals(Collections.singletonList("https://merchant.com/pay.php?h=2a8628fc2fbe"), uri.getPaymentRequestUrls());
-        assertNull(uri.getAddress());
     }
 }

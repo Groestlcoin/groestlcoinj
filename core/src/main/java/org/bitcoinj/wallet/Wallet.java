@@ -18,11 +18,8 @@
 package org.bitcoinj.wallet;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.ArrayListMultimap;
-import com.google.common.collect.Iterables;
-import com.google.common.math.IntMath;
 import com.google.protobuf.ByteString;
-import net.jcip.annotations.GuardedBy;
+import org.bitcoinj.core.internal.GuardedBy;
 import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.Network;
 import org.bitcoinj.base.exceptions.AddressFormatException;
@@ -72,6 +69,7 @@ import org.bitcoinj.crypto.ChildNumber;
 import org.bitcoinj.crypto.DeterministicHierarchy;
 import org.bitcoinj.crypto.DeterministicKey;
 import org.bitcoinj.crypto.HDKeyDerivation;
+import org.bitcoinj.crypto.HDPath;
 import org.bitcoinj.crypto.KeyCrypter;
 import org.bitcoinj.crypto.KeyCrypterException;
 import org.bitcoinj.crypto.KeyCrypterScrypt;
@@ -80,16 +78,16 @@ import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.script.ScriptBuilder;
 import org.bitcoinj.script.ScriptChunk;
 import org.bitcoinj.script.ScriptException;
+import org.bitcoinj.script.ScriptExecution;
 import org.bitcoinj.script.ScriptPattern;
 import org.bitcoinj.signers.LocalTransactionSigner;
 import org.bitcoinj.signers.MissingSigResolutionSigner;
 import org.bitcoinj.signers.TransactionSigner;
 import org.bitcoinj.utils.BaseTaggableObject;
 import org.bitcoinj.base.internal.FutureUtils;
-import org.bitcoinj.utils.ListenableCompletableFuture;
 import org.bitcoinj.utils.ListenerRegistration;
 import org.bitcoinj.utils.Threading;
-import org.bitcoinj.wallet.Protos.Wallet.EncryptionType;
+import org.bitcoinj.protobuf.wallet.Protos;
 import org.bitcoinj.wallet.WalletTransaction.Pool;
 import org.bitcoinj.wallet.listeners.CurrentKeyChangeEventListener;
 import org.bitcoinj.wallet.listeners.KeyChainEventListener;
@@ -101,7 +99,7 @@ import org.bitcoinj.wallet.listeners.WalletReorganizeEventListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -118,7 +116,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -135,9 +132,10 @@ import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.bitcoinj.base.internal.Preconditions.checkArgument;
 import static org.bitcoinj.base.internal.Preconditions.checkState;
@@ -176,8 +174,8 @@ import static org.bitcoinj.base.internal.Preconditions.checkState;
  * <p>Wallets can be serialized using protocol buffers. You need to save the wallet whenever it changes, there is an
  * auto-save feature that simplifies this for you although you're still responsible for manually triggering a save when
  * your app is about to quit because the auto-save feature waits a moment before actually committing to disk to avoid IO
- * thrashing when the wallet is changing very fast (eg due to a block chain sync). See
- * {@link Wallet#autosaveToFile(File, long, TimeUnit, WalletFiles.Listener)}
+ * thrashing when the wallet is changing very fast (e.g. due to a block chain sync). See
+ * {@link Wallet#autosaveToFile(File, Duration, WalletFiles.Listener)}
  * for more information about this.</p>
  */
 public class Wallet extends BaseTaggableObject
@@ -221,7 +219,7 @@ public class Wallet extends BaseTaggableObject
 
     // All the TransactionOutput objects that we could spend (ignoring whether we have the private key or not).
     // Used to speed up various calculations.
-    protected final HashSet<TransactionOutput> myUnspents = new HashSet<>();
+    protected final Set<TransactionOutput> myUnspents = new HashSet<>();
 
     // Transactions that were dropped by the risk analysis system. These are not in any pools and not serialized
     // to disk. We have to keep them around because if we ignore a tx because we think it will never confirm, but
@@ -273,7 +271,7 @@ public class Wallet extends BaseTaggableObject
     // If a TX hash appears in this set then notifyNewBestBlock will ignore it, as its confidence was already set up
     // in receive() via Transaction.setBlockAppearance(). As the BlockChain always calls notifyNewBestBlock even if
     // it sent transactions to the wallet, without this we'd double count.
-    private HashSet<Sha256Hash> ignoreNextNewBlock;
+    private Set<Sha256Hash> ignoreNextNewBlock;
     // Whether to ignore pending transactions that are considered risky by the configured risk analyzer.
     private boolean acceptRiskyTransactions;
     // Object that performs risk analysis of pending transactions. We might reject transactions that seem like
@@ -326,14 +324,6 @@ public class Wallet extends BaseTaggableObject
     }
 
     /**
-     * @deprecated use {@link #createDeterministic(Network, ScriptType)}
-     */
-    @Deprecated
-    public static Wallet createDeterministic(NetworkParameters params, ScriptType outputScriptType) {
-        return createDeterministic(params.network(), outputScriptType);
-    }
-
-    /**
      * Creates a new, empty wallet with a randomly chosen seed and no transactions. Make sure to provide for sufficient
      * backup! Any keys will be derived from the seed. If you want to restore a wallet from disk instead, see
      * {@link #loadFromFile}.
@@ -347,28 +337,12 @@ public class Wallet extends BaseTaggableObject
     }
 
     /**
-     * @deprecated use {@link Wallet#createDeterministic(Network, ScriptType, KeyChainGroupStructure)}
-     */
-    @Deprecated
-    public static Wallet createDeterministic(NetworkParameters params, ScriptType outputScriptType, KeyChainGroupStructure keyChainGroupStructure) {
-        return new Wallet(params.network(), KeyChainGroup.builder(params.network(), keyChainGroupStructure).fromRandom(outputScriptType).build());
-    }
-
-    /**
      * Creates a new, empty wallet with just a basic keychain and no transactions. No deterministic chains will be created
      * automatically. This is meant for when you just want to import a few keys and operate on them.
      * @param network network wallet will operate on
      */
     public static Wallet createBasic(Network network) {
         return new Wallet(network, KeyChainGroup.createBasic(network));
-    }
-
-    /**
-     * @deprecated use {@link #createBasic(Network)}
-     */
-    @Deprecated
-    public static Wallet createBasic(NetworkParameters params) {
-        return createBasic(params.network());
     }
 
     /**
@@ -380,15 +354,6 @@ public class Wallet extends BaseTaggableObject
     public static Wallet fromSeed(Network network, DeterministicSeed seed,
             ScriptType outputScriptType) {
         return fromSeed(network, seed, outputScriptType, KeyChainGroupStructure.BIP32);
-    }
-
-    /**
-     * @deprecated use {@link #fromSeed(Network, DeterministicSeed, ScriptType)}
-     */
-    @Deprecated
-    public static Wallet fromSeed(NetworkParameters params, DeterministicSeed seed,
-                                  ScriptType outputScriptType) {
-        return fromSeed(params.network(), seed, outputScriptType);
     }
 
     /**
@@ -404,15 +369,6 @@ public class Wallet extends BaseTaggableObject
     }
 
     /**
-     * @deprecated use {@link #fromSeed(Network, DeterministicSeed, ScriptType, KeyChainGroupStructure)}
-     */
-    @Deprecated
-    public static Wallet fromSeed(NetworkParameters params, DeterministicSeed seed, ScriptType outputScriptType,
-                                  KeyChainGroupStructure structure) {
-        return fromSeed(params.network(), seed, outputScriptType, structure);
-    }
-
-    /**
      * @param network network wallet will operate on
      * @param seed deterministic seed
      * @param outputScriptType type of addresses (aka output scripts) to generate for receiving
@@ -420,19 +376,10 @@ public class Wallet extends BaseTaggableObject
      * @return an instance of a wallet from a deterministic seed.
      */
     public static Wallet fromSeed(Network network, DeterministicSeed seed, ScriptType outputScriptType,
-            List<ChildNumber> accountPath) {
+            HDPath.HDPartialPath accountPath) {
         DeterministicKeyChain chain = DeterministicKeyChain.builder().seed(seed).outputScriptType(outputScriptType)
                 .accountPath(accountPath).build();
         return new Wallet(network, KeyChainGroup.builder(network).addChain(chain).build());
-    }
-
-    /**
-     * @deprecated use {@link #fromSeed(Network, DeterministicSeed, ScriptType, List)}
-     */
-    @Deprecated
-    public static Wallet fromSeed(NetworkParameters params, DeterministicSeed seed, ScriptType outputScriptType,
-                                  List<ChildNumber> accountPath) {
-        return fromSeed(params.network(), seed, outputScriptType, accountPath);
     }
 
     /**
@@ -444,15 +391,6 @@ public class Wallet extends BaseTaggableObject
         DeterministicKeyChain chain = DeterministicKeyChain.builder().watch(watchKey).outputScriptType(outputScriptType)
                 .build();
         return new Wallet(network, KeyChainGroup.builder(network).addChain(chain).build());
-    }
-
-    /**
-     * @deprecated use {@link #fromWatchingKey(Network, DeterministicKey, ScriptType)}
-     */
-    @Deprecated
-    public static Wallet fromWatchingKey(NetworkParameters params, DeterministicKey watchKey,
-                                         ScriptType outputScriptType) {
-        return fromWatchingKey(params.network(), watchKey, outputScriptType);
     }
 
     /**
@@ -470,14 +408,6 @@ public class Wallet extends BaseTaggableObject
     }
 
     /**
-     * @deprecated use {@link #fromWatchingKeyB58(Network, String, Instant)}
-     */
-    @Deprecated
-    public static Wallet fromWatchingKeyB58(NetworkParameters params, String watchKeyB58, Instant creationTime) {
-        return fromWatchingKeyB58(params.network(), watchKeyB58, creationTime);
-    }
-
-    /**
      * Creates a wallet that tracks payments to and from the HD key hierarchy rooted by the given watching key. The
      * account path is specified. The key's creation time will be set to {@link DeterministicHierarchy#BIP32_STANDARDISATION_TIME}
      * @param network network wallet will operate on
@@ -486,24 +416,6 @@ public class Wallet extends BaseTaggableObject
      */
     public static Wallet fromWatchingKeyB58(Network network, String watchKeyB58) {
         return fromWatchingKeyB58(network, watchKeyB58, DeterministicHierarchy.BIP32_STANDARDISATION_TIME);
-    }
-
-    /**
-     * @deprecated use {@link #fromWatchingKeyB58(Network, String)}
-     */
-    @Deprecated
-    public static Wallet fromWatchingKeyB58(NetworkParameters params, String watchKeyB58) {
-        return fromWatchingKeyB58(params.network(), watchKeyB58);
-    }
-
-    /**
-     * @deprecated Use {@link #fromWatchingKeyB58(Network, String, Instant)} or {@link #fromWatchingKeyB58(Network, String)}
-     */
-    @Deprecated
-    public static Wallet fromWatchingKeyB58(NetworkParameters params, String watchKeyB58, long creationTimeSeconds) {
-        return (creationTimeSeconds == 0)
-                ? fromWatchingKeyB58(params.network(), watchKeyB58)
-                : fromWatchingKeyB58(params.network(), watchKeyB58, Instant.ofEpochSecond(creationTimeSeconds));
     }
 
     /**
@@ -516,17 +428,6 @@ public class Wallet extends BaseTaggableObject
         DeterministicKeyChain chain = DeterministicKeyChain.builder().spend(spendKey).outputScriptType(outputScriptType)
                 .build();
         return new Wallet(network, KeyChainGroup.builder(network).addChain(chain).build());
-    }
-
-    /**
-     * @deprecated use {@link #fromSpendingKey(Network, DeterministicKey, ScriptType)}
-     */
-    @Deprecated
-    public static Wallet fromSpendingKey(NetworkParameters params, DeterministicKey spendKey,
-                                         ScriptType outputScriptType) {
-        DeterministicKeyChain chain = DeterministicKeyChain.builder().spend(spendKey).outputScriptType(outputScriptType)
-                .build();
-        return new Wallet(params.network(), KeyChainGroup.builder(params.network()).addChain(chain).build());
     }
 
     /**
@@ -543,14 +444,6 @@ public class Wallet extends BaseTaggableObject
     }
 
     /**
-     * @deprecated use {@link #fromWatchingKeyB58(Network, String, Instant)}
-     */
-    @Deprecated
-    public static Wallet fromSpendingKeyB58(NetworkParameters params, String spendingKeyB58, Instant creationTime) {
-        return fromWatchingKeyB58(params.network(), spendingKeyB58, creationTime);
-    }
-
-    /**
      * Creates a wallet that tracks payments to and from the HD key hierarchy rooted by the given spending key.
      * The key's creation time will be set to {@link DeterministicHierarchy#BIP32_STANDARDISATION_TIME}.
      * @param network network wallet will operate on
@@ -562,33 +455,23 @@ public class Wallet extends BaseTaggableObject
     }
 
     /**
-     * @deprecated use {@link #fromSpendingKeyB58(Network, String)}
-     */
-    @Deprecated
-    public static Wallet fromSpendingKeyB58(NetworkParameters params, String spendingKeyB58) {
-        return fromSpendingKeyB58(params.network(), spendingKeyB58);
-    }
-
-    /**
-     * @deprecated Use {@link #fromSpendingKeyB58(Network, String, Instant)} or {@link #fromSpendingKeyB58(Network, String)}
-     */
-    @Deprecated
-    public static Wallet fromSpendingKeyB58(NetworkParameters params, String spendingKeyB58, long creationTimeSeconds) {
-        return (creationTimeSeconds == 0)
-                ? fromSpendingKeyB58(params.network(), spendingKeyB58)
-                : fromSpendingKeyB58(params.network(), spendingKeyB58, Instant.ofEpochSecond(creationTimeSeconds));
-    }
-
-    /**
-     * Creates a wallet that tracks payments to and from the HD key hierarchy rooted by the given spending key. This HAS
-     * to be an account key as returned by {@link DeterministicKeyChain#getWatchingKey()}.
-     * @param network network wallet will operate on
+     * Creates a spending wallet that tracks payments to and from a BIP32-style HD key hierarchy rooted by {@code masterKey} and
+     * {@code accountNumber}. The account path must be directly below the master key as in BIP-32.
+     * <p>
+     * This method should not be used for BIP-43 compliant wallets or accounts not of the form {@code m/accountNumber'}.
+     * <p>
+     * This wallet will not store the {@code masterKey}, only the account key.
+     * @param network network the wallet will operate on
+     * @param masterKey root private key (e.g. path {@code m})
+     * @param outputScriptType type of addresses (aka output scripts) to generate for receiving
+     * @param accountNumber account number to append, resulting in an account path of {@code m/accountNumber'}
+     * @return newly created Wallet object
      */
     public static Wallet fromMasterKey(Network network, DeterministicKey masterKey,
                                        ScriptType outputScriptType, ChildNumber accountNumber) {
         DeterministicKey accountKey = HDKeyDerivation.deriveChildKey(masterKey, accountNumber);
-        accountKey = accountKey.dropParent();
-        Optional<Instant> creationTime = masterKey.creationTime();
+        accountKey = accountKey.withoutParent();   // Drop the parent private key, so it won't be used or saved.
+        Optional<Instant> creationTime = masterKey.getCreationTime();
         if (creationTime.isPresent())
             accountKey.setCreationTime(creationTime.get());
         else
@@ -596,15 +479,6 @@ public class Wallet extends BaseTaggableObject
         DeterministicKeyChain chain = DeterministicKeyChain.builder().spend(accountKey)
                 .outputScriptType(outputScriptType).build();
         return new Wallet(network, KeyChainGroup.builder(network).addChain(chain).build());
-    }
-
-    /**
-     * @deprecated use {@link #fromMasterKey(Network, DeterministicKey, ScriptType, ChildNumber)}
-     */
-    @Deprecated
-    public static Wallet fromMasterKey(NetworkParameters params, DeterministicKey masterKey,
-                                       ScriptType outputScriptType, ChildNumber accountNumber) {
-        return fromMasterKey(params.network(), masterKey, outputScriptType, accountNumber);
     }
 
     private static ScriptType outputScriptTypeFromB58(NetworkParameters params, String base58) {
@@ -618,9 +492,9 @@ public class Wallet extends BaseTaggableObject
     }
 
     /**
-     * Creates a new, empty wallet with a randomly chosen seed and no transactions. Make sure to provide for sufficient
-     * backup! Any keys will be derived from the seed. If you want to restore a wallet from disk instead, see
-     * {@link #loadFromFile}.
+     * Creates a new, empty wallet with no transactions. If you haven't already done so,
+     * make sure to provide for sufficient backup of the keys in the {@link KeyChainGroup}.
+     * To restore a wallet from disk instead, see {@link #loadFromFile}.
      * @param network network wallet will operate on
      * @param keyChainGroup keychain group to manage keychains
      */
@@ -642,14 +516,6 @@ public class Wallet extends BaseTaggableObject
         signers = new ArrayList<>();
         addTransactionSigner(new LocalTransactionSigner());
         createTransientState();
-    }
-
-    /**
-     * @deprecated  use {@link Wallet(NetworkParameters, KeyChainGroup)}
-     */
-    @Deprecated
-    public Wallet(NetworkParameters params, KeyChainGroup keyChainGroup) {
-        this(params.network(), keyChainGroup);
     }
 
     private void createTransientState() {
@@ -680,10 +546,6 @@ public class Wallet extends BaseTaggableObject
         return network;
     }
 
-    public NetworkParameters getNetworkParameters() {
-        return params;
-    }
-
     /**
      * Parse an address string using all formats this wallet knows about for the wallet's network type
      * @param addressString Address string to parse
@@ -696,7 +558,7 @@ public class Wallet extends BaseTaggableObject
     }
 
     /**
-     * Gets the active keychains via {@link KeyChainGroup#getActiveKeyChains(long)}.
+     * Gets the active keychains via {@link KeyChainGroup#getActiveKeyChains(Instant)}.
      */
     public List<DeterministicKeyChain> getActiveKeyChains() {
         keyChainGroupLock.lock();
@@ -1038,7 +900,7 @@ public class Wallet extends BaseTaggableObject
 
     /**
      * Imports the given keys to the wallet.
-     * If {@link Wallet#autosaveToFile(File, long, TimeUnit, WalletFiles.Listener)}
+     * If {@link Wallet#autosaveToFile(File, Duration, WalletFiles.Listener)}
      * has been called, triggers an auto save bypassing the normal coalescing delay and event handlers.
      * Returns the number of keys added, after duplicates are ignored. The onKeyAdded event will be called for each key
      * in the list that was not already present.
@@ -1159,7 +1021,7 @@ public class Wallet extends BaseTaggableObject
     }
 
     /**
-     * Same as {@link #addWatchedAddress(Address, long)} with the current time as the creation time.
+     * Same as {@link #addWatchedAddress(Address, Instant)} with the current time as the creation time.
      */
     public boolean addWatchedAddress(final Address address) {
         Instant now = TimeUtils.currentTime();
@@ -1174,14 +1036,6 @@ public class Wallet extends BaseTaggableObject
      */
     public boolean addWatchedAddress(final Address address, Instant creationTime) {
         return addWatchedAddresses(Collections.singletonList(address), creationTime) == 1;
-    }
-
-    /** @deprecated use {@link #addWatchedAddress(Address, Instant)} or {@link #addWatchedAddress(Address)} */
-    @Deprecated
-    public boolean addWatchedAddress(final Address address, long creationTime) {
-        return creationTime > 0 ?
-                addWatchedAddress(address, Instant.ofEpochSecond(creationTime)) :
-                addWatchedAddress(address);
     }
 
     /**
@@ -1213,14 +1067,6 @@ public class Wallet extends BaseTaggableObject
             scripts.add(script);
         }
         return addWatchedScripts(scripts);
-    }
-
-    /** @deprecated use {@link #addWatchedAddresses(List, Instant)} or {@link #addWatchedAddresses(List)} */
-    @Deprecated
-    public int addWatchedAddresses(final List<Address> addresses, long creationTime) {
-        return creationTime > 0 ?
-                addWatchedAddresses(addresses, creationTime) :
-                addWatchedAddresses(addresses);
     }
 
     /**
@@ -1483,7 +1329,7 @@ public class Wallet extends BaseTaggableObject
      * Returns a key for the given HD path, assuming it's already been derived. You normally shouldn't use this:
      * use currentReceiveKey/freshReceiveKey instead.
      */
-    public DeterministicKey getKeyByPath(List<ChildNumber> path) {
+    public DeterministicKey getKeyByPath(HDPath.HDPartialPath path) {
         keyChainGroupLock.lock();
         try {
             return keyChainGroup.getActiveKeyChain().getKeyByPath(path, false);
@@ -1614,14 +1460,14 @@ public class Wallet extends BaseTaggableObject
      *
      * (This is a convenience method - the encryption type is actually stored in the keyCrypter).
      */
-    public EncryptionType getEncryptionType() {
+    public KeyCrypter.EncryptionType getEncryptionType() {
         keyChainGroupLock.lock();
         try {
             KeyCrypter crypter = keyChainGroup.getKeyCrypter();
             if (crypter != null)
                 return crypter.getUnderstoodEncryptionType();
             else
-                return EncryptionType.UNENCRYPTED;
+                return KeyCrypter.EncryptionType.UNENCRYPTED;
         } finally {
             keyChainGroupLock.unlock();
         }
@@ -1629,7 +1475,7 @@ public class Wallet extends BaseTaggableObject
 
     /** Returns true if the wallet is encrypted using any scheme, false if not. */
     public boolean isEncrypted() {
-        return getEncryptionType() != EncryptionType.UNENCRYPTED;
+        return getEncryptionType() != KeyCrypter.EncryptionType.UNENCRYPTED;
     }
 
     /**
@@ -1693,11 +1539,11 @@ public class Wallet extends BaseTaggableObject
      * @throws IOException           if an error occurs while saving
      */
     public void saveToFile(File tempFile, File destFile) throws IOException {
-        File tempParentFile = tempFile.getParentFile();
+        File tempParentFile = tempFile.getAbsoluteFile().getParentFile();
         if (!tempParentFile.exists()) {
             throw new FileNotFoundException(tempParentFile.getPath() + " (wallet directory not found)");
         }
-        File destParentFile = destFile.getParentFile();
+        File destParentFile = destFile.getAbsoluteFile().getParentFile();
         if (!destParentFile.exists()) {
             throw new FileNotFoundException(destParentFile.getPath() + " (wallet directory not found)");
         }
@@ -1819,9 +1665,9 @@ public class Wallet extends BaseTaggableObject
      * <p>A background thread will be created and the wallet will only be saved to
      * disk every periodically. If no changes have occurred for the given time period, nothing will be written.
      * In this way disk IO can be rate limited. It's a good idea to set this as otherwise the wallet can change very
-     * frequently, eg if there are a lot of transactions in it or during block sync, and there will be a lot of redundant
+     * frequently, e.g. if there are a lot of transactions in it or during block sync, and there will be a lot of redundant
      * writes. Note that when a new key is added, that always results in an immediate save regardless of
-     * delayTime. <b>You should still save the wallet manually using {@link Wallet#saveToFile(File)} when your program
+     * delay. <b>You should still save the wallet manually using {@link Wallet#saveToFile(File)} when your program
      * is about to shut down as the JVM will not wait for the background thread.</b></p>
      *
      * <p>An event listener can be provided. It will be called on a background thread
@@ -1831,7 +1677,7 @@ public class Wallet extends BaseTaggableObject
      * @param delay How much time to wait until saving the wallet on a background thread.
      * @param eventListener callback to be informed when the auto-save thread does things, or null
      */
-    public WalletFiles autosaveToFile(File f, Duration delay, @Nullable WalletFiles.Listener eventListener) {
+    public WalletFiles autosaveToFile(File f, Duration delay, WalletFiles.@Nullable Listener eventListener) {
         lock.lock();
         try {
             checkState(vFileManager == null, () ->
@@ -1846,16 +1692,10 @@ public class Wallet extends BaseTaggableObject
         }
     }
 
-    /** @deprecated use {@link #autosaveToFile(File, Duration, WalletFiles.Listener)} */
-    @Deprecated
-    public WalletFiles autosaveToFile(File f, long delayTime, TimeUnit timeUnit, @Nullable WalletFiles.Listener eventListener) {
-        return autosaveToFile(f, Duration.ofMillis(timeUnit.toMillis(delayTime)), eventListener);
-    }
-
     /**
      * <p>
      * Disables auto-saving, after it had been enabled with
-     * {@link Wallet#autosaveToFile(File, long, TimeUnit, WalletFiles.Listener)}
+     * {@link Wallet#autosaveToFile(File, Duration, WalletFiles.Listener)}
      * before. This method blocks until finished.
      * </p>
      */
@@ -1906,11 +1746,6 @@ public class Wallet extends BaseTaggableObject
         } finally {
             lock.unlock();
         }
-    }
-
-    /** Returns the parameters this wallet was created with. */
-    public NetworkParameters getParams() {
-        return params;
     }
 
     /**
@@ -2009,12 +1844,12 @@ public class Wallet extends BaseTaggableObject
      * If isSpent - check that all my outputs spent, otherwise check that there at least
      * one unspent.
      */
-    @VisibleForTesting
+    // For testing only
     boolean isTxConsistent(final Transaction tx, final boolean isSpent) {
         boolean isActuallySpent = true;
         for (TransactionOutput o : tx.getOutputs()) {
             if (o.isAvailableForSpending()) {
-                if (o.isMineOrWatched(this)) isActuallySpent = false;
+                if (isMineOrWatched(o)) isActuallySpent = false;
                 if (o.getSpentBy() != null) {
                     log.error("isAvailableForSpending != spentBy");
                     return false;
@@ -2158,12 +1993,12 @@ public class Wallet extends BaseTaggableObject
                 log.warn("There are now {} risk dropped transactions being kept in memory", riskDropped.size());
                 return;
             }
-            Coin valueSentToMe = tx.getValueSentToMe(this);
-            Coin valueSentFromMe = tx.getValueSentFromMe(this);
+            Coin valueSentToMe = getValueSentToMe(tx);
+            Coin valueSentFromMe = getValueSentFromMe(tx);
             if (log.isInfoEnabled())
                 log.info("Received a pending transaction {} that spends {} from our own wallet, and sends us {}",
                         tx.getTxId(), valueSentFromMe.toFriendlyString(), valueSentToMe.toFriendlyString());
-            if (tx.getConfidence().getSource().equals(TransactionConfidence.Source.UNKNOWN)) {
+            if (getConfidence(tx).getSource().equals(TransactionConfidence.Source.UNKNOWN)) {
                 log.warn("Wallet received transaction with an unknown source. Consider tagging it!");
             }
 
@@ -2268,8 +2103,8 @@ public class Wallet extends BaseTaggableObject
     public boolean isTransactionRelevant(Transaction tx) throws ScriptException {
         lock.lock();
         try {
-            return tx.getValueSentFromMe(this).signum() > 0 ||
-                   tx.getValueSentToMe(this).signum() > 0 ||
+            return getValueSentFromMe(tx).signum() > 0 ||
+                   getValueSentToMe(tx).signum() > 0 ||
                    !findDoubleSpendsAgainst(tx, transactions).isEmpty();
         } finally {
             lock.unlock();
@@ -2285,7 +2120,7 @@ public class Wallet extends BaseTaggableObject
      */
     public boolean isTransactionMature(Transaction tx) {
         return !tx.isCoinBase() ||
-                tx.getConfidence().getDepthInBlocks() >= params.getSpendableCoinbaseDepth();
+                getConfidence(tx).getDepthInBlocks() >= params.getSpendableCoinbaseDepth();
     }
 
     /**
@@ -2389,8 +2224,8 @@ public class Wallet extends BaseTaggableObject
         boolean bestChain = blockType == BlockChain.NewBlockType.BEST_CHAIN;
         boolean sideChain = blockType == BlockChain.NewBlockType.SIDE_CHAIN;
 
-        Coin valueSentFromMe = tx.getValueSentFromMe(this);
-        Coin valueSentToMe = tx.getValueSentToMe(this);
+        Coin valueSentFromMe = getValueSentFromMe(tx);
+        Coin valueSentToMe = getValueSentToMe(tx);
         Coin valueDifference = valueSentToMe.subtract(valueSentFromMe);
 
         log.info("Received tx{} for {}: {} [{}] in block {}", sideChain ? " on a side chain" : "",
@@ -2471,9 +2306,9 @@ public class Wallet extends BaseTaggableObject
                 currentTxDependencies.remove(tx);
                 List<Transaction> currentTxDependenciesSorted = sortTxnsByDependency(currentTxDependencies);
                 for (Transaction txDependency : currentTxDependenciesSorted) {
-                    if (txDependency.getConfidence().getConfidenceType().equals(ConfidenceType.IN_CONFLICT)) {
+                    if (getConfidence(txDependency).getConfidenceType().equals(ConfidenceType.IN_CONFLICT)) {
                         if (isNotSpendingTxnsInConfidenceType(txDependency, ConfidenceType.IN_CONFLICT)) {
-                            txDependency.getConfidence().setConfidenceType(ConfidenceType.PENDING);
+                            getConfidence(txDependency).setConfidenceType(ConfidenceType.PENDING);
                             confidenceChanged.put(txDependency, TransactionConfidence.Listener.ChangeReason.TYPE);
                         }
                     }
@@ -2525,7 +2360,7 @@ public class Wallet extends BaseTaggableObject
     private boolean isNotSpendingTxnsInConfidenceType(Transaction tx, ConfidenceType confidenceType) {
         for (TransactionInput txInput : tx.getInputs()) {
             Transaction connectedTx = this.getTransaction(txInput.getOutpoint().hash());
-            if (connectedTx != null && connectedTx.getConfidence().getConfidenceType().equals(confidenceType)) {
+            if (connectedTx != null && getConfidence(connectedTx).getConfidenceType().equals(confidenceType)) {
                 return false;
             }
         }
@@ -2534,7 +2369,7 @@ public class Wallet extends BaseTaggableObject
 
     /**
      * Creates and returns a new List with the same txns as inputSet
-     * but txns are sorted by depencency (a topological sort).
+     * but txns are sorted by dependency (a topological sort).
      * If tx B spends tx A, then tx A should be before tx B on the returned List.
      * Several invocations to this method with the same inputSet could result in lists with txns in different order,
      * as there is no guarantee on the order of the returned txns besides what was already stated.
@@ -2573,7 +2408,7 @@ public class Wallet extends BaseTaggableObject
             return;
         for (Map.Entry<Transaction, TransactionConfidence.Listener.ChangeReason> entry : confidenceChanged.entrySet()) {
             final Transaction tx = entry.getKey();
-            tx.getConfidence().queueListeners(entry.getValue());
+            getConfidence(tx).queueListeners(entry.getValue());
             queueOnTransactionConfidenceChanged(tx);
         }
         confidenceChanged.clear();
@@ -2608,7 +2443,7 @@ public class Wallet extends BaseTaggableObject
                     // increment the tx confidence depth twice, it'd result in miscounting.
                     ignoreNextNewBlock.remove(tx.getTxId());
                 } else {
-                    TransactionConfidence confidence = tx.getConfidence();
+                    TransactionConfidence confidence = getConfidence(tx);
                     if (confidence.getConfidenceType() == ConfidenceType.BUILDING) {
                         // Erase the set of seen peers once the tx is so deep that it seems unlikely to ever go
                         // pending again. We could clear this data the moment a tx is seen in the block chain, but
@@ -2660,7 +2495,7 @@ public class Wallet extends BaseTaggableObject
             // to confirm them again. But this is a deeply unusual edge case that due to the maturity rule should never
             // happen in practice, thus for simplicities sake we ignore it here.
             log.info("  coinbase tx <-dead: confidence {}", tx.getTxId(),
-                    tx.getConfidence().getConfidenceType().name());
+                    getConfidence(tx).getConfidenceType().name());
             dead.remove(tx.getTxId());
         }
 
@@ -2670,18 +2505,18 @@ public class Wallet extends BaseTaggableObject
         // Now make sure it ends up in the right pool. Also, handle the case where this TX is double-spending
         // against our pending transactions. Note that a tx may double spend our pending transactions and also send
         // us money/spend our money.
-        boolean hasOutputsToMe = tx.getValueSentToMe(this).signum() > 0;
+        boolean hasOutputsToMe = getValueSentToMe(tx).signum() > 0;
         boolean hasOutputsFromMe = false;
         if (hasOutputsToMe) {
             // Needs to go into either unspent or spent (if the outputs were already spent by a pending tx).
-            if (tx.isEveryOwnedOutputSpent(this)) {
+            if (isEveryOwnedOutputSpent(tx)) {
                 log.info("  tx {} ->spent (by pending)", tx.getTxId());
                 addWalletTransaction(Pool.SPENT, tx);
             } else {
                 log.info("  tx {} ->unspent", tx.getTxId());
                 addWalletTransaction(Pool.UNSPENT, tx);
             }
-        } else if (tx.getValueSentFromMe(this).signum() > 0) {
+        } else if (getValueSentFromMe(tx).signum() > 0) {
             hasOutputsFromMe = true;
             // Didn't send us any money, but did spend some. Keep it around for record keeping purposes.
             log.info("  tx {} ->spent", tx.getTxId());
@@ -2706,7 +2541,7 @@ public class Wallet extends BaseTaggableObject
             // disconnect irrelevant inputs (otherwise might cause protobuf serialization issue)
             for (TransactionInput input : tx.getInputs()) {
                 TransactionOutput output = input.getConnectedOutput();
-                if (output != null && !output.isMineOrWatched(this)) {
+                if (output != null && !isMineOrWatched(output)) {
                     input.disconnect();
                 }
             }
@@ -2777,7 +2612,7 @@ public class Wallet extends BaseTaggableObject
                 log.info("  marked {} as spent by {}", input.getOutpoint(), tx.getTxId());
                 maybeMovePool(connected, "prevtx");
                 // Just because it's connected doesn't mean it's actually ours: sometimes we have total visibility.
-                if (output.isMineOrWatched(this)) {
+                if (isMineOrWatched(output)) {
                     checkState(myUnspents.remove(output));
                 }
             }
@@ -2830,14 +2665,14 @@ public class Wallet extends BaseTaggableObject
             for (TransactionInput deadInput : tx.getInputs()) {
                 Transaction connected = deadInput.getConnectedTransaction();
                 if (connected == null) continue;
-                if (connected.getConfidence().getConfidenceType() != ConfidenceType.DEAD && deadInput.getConnectedOutput().getSpentBy() != null && deadInput.getConnectedOutput().getSpentBy().equals(deadInput)) {
+                if (getConfidence(connected).getConfidenceType() != ConfidenceType.DEAD && deadInput.getConnectedOutput().getSpentBy() != null && deadInput.getConnectedOutput().getSpentBy().equals(deadInput)) {
                     checkState(myUnspents.add(deadInput.getConnectedOutput()));
                     log.info("Added to UNSPENTS: {} in {}", deadInput.getConnectedOutput(), deadInput.getConnectedOutput().getParentTransaction().getTxId());
                 }
                 deadInput.disconnect();
                 maybeMovePool(connected, "kill");
             }
-            tx.getConfidence().setOverridingTransaction(overridingTx);
+            getConfidence(tx).setOverridingTxId(overridingTx != null ? overridingTx.getTxId() : null);
             confidenceChanged.put(tx, TransactionConfidence.Listener.ChangeReason.TYPE);
             // Now kill any transactions we have that depended on this one.
             for (TransactionOutput deadOutput : tx.getOutputs()) {
@@ -2876,7 +2711,7 @@ public class Wallet extends BaseTaggableObject
      */
     private void maybeMovePool(Transaction tx, String context) {
         checkState(lock.isHeldByCurrentThread());
-        if (tx.isEveryOwnedOutputSpent(this)) {
+        if (isEveryOwnedOutputSpent(tx)) {
             // There's nothing left I can spend in this transaction.
             if (unspent.remove(tx.getTxId()) != null) {
                 if (log.isInfoEnabled()) {
@@ -2919,7 +2754,7 @@ public class Wallet extends BaseTaggableObject
             // Put any outputs that are sending money back to us into the unspents map, and calculate their total value.
             Coin valueSentToMe = Coin.ZERO;
             for (TransactionOutput o : tx.getOutputs()) {
-                if (!o.isMineOrWatched(this)) continue;
+                if (!isMineOrWatched(o)) continue;
                 valueSentToMe = valueSentToMe.add(o.getValue());
             }
             // Mark the outputs we're spending as spent so we won't try and use them in future creations. This will also
@@ -2937,7 +2772,7 @@ public class Wallet extends BaseTaggableObject
                 // tx is a double spend against a tx already in the best chain or spends outputs of a DEAD tx.
                 // Add tx to the dead pool and schedule confidence listener notifications.
                 log.info("->dead: {}", tx.getTxId());
-                tx.getConfidence().setConfidenceType(ConfidenceType.DEAD);
+                getConfidence(tx).setConfidenceType(ConfidenceType.DEAD);
                 confidenceChanged.put(tx, TransactionConfidence.Listener.ChangeReason.TYPE);
                 addWalletTransaction(Pool.DEAD, tx);
             } else if (!doubleSpendPendingTxns.isEmpty() ||
@@ -2950,14 +2785,14 @@ public class Wallet extends BaseTaggableObject
                 doubleSpendPendingTxns.add(tx);
                 addTransactionsDependingOn(doubleSpendPendingTxns, getTransactions(true));
                 for (Transaction doubleSpendTx : doubleSpendPendingTxns) {
-                    doubleSpendTx.getConfidence().setConfidenceType(ConfidenceType.IN_CONFLICT);
+                    getConfidence(doubleSpendTx).setConfidenceType(ConfidenceType.IN_CONFLICT);
                     confidenceChanged.put(doubleSpendTx, TransactionConfidence.Listener.ChangeReason.TYPE);
                 }
             } else {
                 // No conflict detected.
                 // Add to the pending pool and schedule confidence listener notifications.
                 log.info("->pending: {}", tx.getTxId());
-                tx.getConfidence().setConfidenceType(ConfidenceType.PENDING);
+                getConfidence(tx).setConfidenceType(ConfidenceType.PENDING);
                 confidenceChanged.put(tx, TransactionConfidence.Listener.ChangeReason.TYPE);
                 addWalletTransaction(Pool.PENDING, tx);
             }
@@ -2968,7 +2803,7 @@ public class Wallet extends BaseTaggableObject
             // they are showing to the user in qr codes etc.
             markKeysAsUsed(tx);
             try {
-                Coin valueSentFromMe = tx.getValueSentFromMe(this);
+                Coin valueSentFromMe = getValueSentFromMe(tx);
                 Coin newBalance = balance.add(valueSentToMe).subtract(valueSentFromMe);
                 if (valueSentToMe.signum() > 0) {
                     checkBalanceFuturesLocked();
@@ -3353,13 +3188,13 @@ public class Wallet extends BaseTaggableObject
         }
         if (pool == Pool.UNSPENT || pool == Pool.PENDING) {
             for (TransactionOutput output : tx.getOutputs()) {
-                if (output.isAvailableForSpending() && output.isMineOrWatched(this))
+                if (output.isAvailableForSpending() && isMineOrWatched(output))
                     myUnspents.add(output);
             }
         }
         // This is safe even if the listener has been added before, as TransactionConfidence ignores duplicate
         // registration requests. That makes the code in the wallet simpler.
-        tx.getConfidence().addEventListener(Threading.SAME_THREAD, txConfidenceListener);
+        getConfidence(tx).addEventListener(Threading.SAME_THREAD, txConfidenceListener);
     }
 
     /**
@@ -3374,7 +3209,7 @@ public class Wallet extends BaseTaggableObject
      * Dead transactions (overridden by double spends) are optionally included.</p>
      * <p>Note: the current implementation is O(num transactions in wallet). Regardless of how many transactions are
      * requested, the cost is always the same. In future, requesting smaller numbers of transactions may be faster
-     * depending on how the wallet is implemented (eg if backed by a database).</p>
+     * depending on how the wallet is implemented (e.g. if backed by a database).</p>
      */
     public List<Transaction> getRecentTransactions(int numTransactions, boolean includeDead) {
         lock.lock();
@@ -3489,24 +3324,24 @@ public class Wallet extends BaseTaggableObject
         lock.lock();
         keyChainGroupLock.lock();
         try {
-            List<TransactionOutput> candidates = new LinkedList<>();
-            for (Transaction tx : Iterables.concat(unspent.values(), pending.values())) {
-                if (excludeImmatureCoinbases && !isTransactionMature(tx)) continue;
-                for (TransactionOutput output : tx.getOutputs()) {
-                    if (!output.isAvailableForSpending()) continue;
-                    try {
-                        Script scriptPubKey = output.getScriptPubKey();
-                        if (!watchedScripts.contains(scriptPubKey)) continue;
-                        candidates.add(output);
-                    } catch (ScriptException e) {
-                        // Ignore
-                    }
-                }
-            }
-            return candidates;
+            return Stream.concat(unspent.values().stream(), pending.values().stream())
+                    .filter(tx -> !excludeImmatureCoinbases || isTransactionMature(tx))
+                    .flatMap(tx -> tx.getOutputs().stream())
+                            .filter(TransactionOutput::isAvailableForSpending)
+                            .filter(this::isWatchedScriptPubKey)
+                            .collect(StreamUtils.toUnmodifiableList());
         } finally {
             keyChainGroupLock.unlock();
             lock.unlock();
+        }
+    }
+
+    private boolean isWatchedScriptPubKey(TransactionOutput output) {
+        try {
+            Script scriptPubKey = output.getScriptPubKey();
+            return watchedScripts.contains(scriptPubKey);
+        } catch (ScriptException e) {
+            return false;
         }
     }
 
@@ -3527,7 +3362,7 @@ public class Wallet extends BaseTaggableObject
                         for (TransactionInput input : tx.getInputs()) {
                             TransactionOutput output = input.getConnectedOutput();
                             if (output == null) continue;
-                            if (output.isMineOrWatched(this))
+                            if (isMineOrWatched(output))
                                 checkState(myUnspents.add(output));
                             input.disconnect();
                         }
@@ -3735,17 +3570,17 @@ public class Wallet extends BaseTaggableObject
 
         for (Transaction tx : txns) {
             try {
-                builder.append(tx.getValue(this).toFriendlyString());
+                builder.append(getValue(tx).toFriendlyString());
                 builder.append(" total value (sends ");
-                builder.append(tx.getValueSentFromMe(this).toFriendlyString());
+                builder.append(getValueSentFromMe(tx).toFriendlyString());
                 builder.append(" and receives ");
-                builder.append(tx.getValueSentToMe(this).toFriendlyString());
+                builder.append(getValueSentToMe(tx).toFriendlyString());
                 builder.append(")\n");
             } catch (ScriptException e) {
                 // Ignore and don't print this line.
             }
             if (tx.hasConfidence())
-                builder.append("  confidence: ").append(tx.getConfidence()).append('\n');
+                builder.append("  confidence: ").append(getConfidence(tx)).append('\n');
             builder.append(tx.toString(chain, network(), "  "));
         }
     }
@@ -3764,7 +3599,7 @@ public class Wallet extends BaseTaggableObject
 
     /**
      * Returns the earliest creation time of keys or watched scripts in this wallet, ie the min
-     * of {@link ECKey#creationTime()}. This can return {@link Instant#EPOCH} if at least one key does
+     * of {@link ECKey#getCreationTime()}. This can return {@link Instant#EPOCH} if at least one key does
      * not have that data (e.g. is an imported key with unknown timestamp). <p>
      *
      * This method is most often used in conjunction with {@link PeerGroup#setFastCatchupTime(Instant)} in order to
@@ -3838,13 +3673,6 @@ public class Wallet extends BaseTaggableObject
         }
     }
 
-    /** @deprecated use {@link #setLastBlockSeenTime(Instant)} or {@link #clearLastBlockSeenTime()} */
-    @Deprecated
-    public void setLastBlockSeenTimeSecs(long timeSecs) {
-        checkArgument(timeSecs > 0);
-        setLastBlockSeenTime(Instant.ofEpochSecond(timeSecs));
-    }
-
     /**
      * Returns time extracted from the last best seen block header, or empty. This timestamp
      * is <b>not</b> the local time at which the block was first observed by this application but rather what the block
@@ -3859,19 +3687,6 @@ public class Wallet extends BaseTaggableObject
         } finally {
             lock.unlock();
         }
-    }
-
-    /** @deprecated use {@link #lastBlockSeenTime()} */
-    @Deprecated
-    public long getLastBlockSeenTimeSecs() {
-        return lastBlockSeenTime().map(Instant::getEpochSecond).orElse((long) 0);
-    }
-
-    /** @deprecated use {@link #lastBlockSeenTime()} */
-    @Deprecated
-    @Nullable
-    public Date getLastBlockSeenTime() {
-        return lastBlockSeenTime().map(Date::from).orElse(null);
     }
 
     /**
@@ -4033,7 +3848,7 @@ public class Wallet extends BaseTaggableObject
      * you can use {@link Threading#waitForUserCode()} to block until the future had a
      * chance to be updated.</p>
      */
-    public ListenableCompletableFuture<Coin> getBalanceFuture(final Coin value, final BalanceType type) {
+    public CompletableFuture<Coin> getBalanceFuture(final Coin value, final BalanceType type) {
         lock.lock();
         try {
             final CompletableFuture<Coin> future = new CompletableFuture<>();
@@ -4047,7 +3862,7 @@ public class Wallet extends BaseTaggableObject
                 // avoid giving the user back futures that require the user code thread to be free.
                 balanceFutureRequests.add(new BalanceFutureRequest(future, value, type));
             }
-            return ListenableCompletableFuture.of(future);
+            return future;
         } finally {
             lock.unlock();
         }
@@ -4082,13 +3897,13 @@ public class Wallet extends BaseTaggableObject
         for (Transaction tx: transactions.values()) {
             Coin txTotal = Coin.ZERO;
             for (TransactionOutput output : tx.getOutputs()) {
-                if (output.isMine(this)) {
+                if (isMine(output)) {
                     txTotal = txTotal.add(output.getValue());
                 }
             }
             for (TransactionInput in : tx.getInputs()) {
                 TransactionOutput prevOut = in.getConnectedOutput();
-                if (prevOut != null && prevOut.isMine(this)) {
+                if (prevOut != null && isMine(prevOut)) {
                     txTotal = txTotal.subtract(prevOut.getValue());
                 }
             }
@@ -4114,7 +3929,7 @@ public class Wallet extends BaseTaggableObject
             // Count spent outputs to only if they were not to us. This means we don't count change outputs.
             Coin txOutputTotal = Coin.ZERO;
             for (TransactionOutput out : tx.getOutputs()) {
-                if (out.isMine(this) == false) {
+                if (isMine(out) == false) {
                     txOutputTotal = txOutputTotal.add(out.getValue());
                 }
             }
@@ -4123,7 +3938,7 @@ public class Wallet extends BaseTaggableObject
             Coin txOwnedInputsTotal = Coin.ZERO;
             for (TransactionInput in : tx.getInputs()) {
                 TransactionOutput prevOut = in.getConnectedOutput();
-                if (prevOut != null && prevOut.isMine(this)) {
+                if (prevOut != null && isMine(prevOut)) {
                     txOwnedInputsTotal = txOwnedInputsTotal.add(prevOut.getValue());
                 }
             }
@@ -4150,52 +3965,18 @@ public class Wallet extends BaseTaggableObject
 
     //region Creating and sending transactions
 
-    /** A SendResult is returned to you as part of sending coins to a recipient. */
-    public static class SendResult {
-        /**
-         * The Bitcoin transaction message that moves the money.
-         * @deprecated Use {@link #transaction()}
-         */
+    /**
+     * A SendResult is returned to you as part of sending coins to a recipient.
+     * @deprecated  Use {@link TransactionBroadcast}
+     */
+    @Deprecated
+    public interface SendResult {
+        Transaction transaction();
+
         @Deprecated
-        public final Transaction tx;
-        /**
-         * A future that will complete once the tx message has been successfully broadcast to the network. This is just the result of calling broadcast.future()
-         * @deprecated Use {@link #awaitRelayed()}
-         */
-        @Deprecated
-        public final ListenableCompletableFuture<Transaction> broadcastComplete;
-        /**
-         * The broadcast object returned by the linked TransactionBroadcaster
-         * @deprecated Use {@link #getBroadcast()}
-         */
-        @Deprecated
-        public final TransactionBroadcast broadcast;
+        TransactionBroadcast getBroadcast();
 
-        /**
-         * @deprecated Use {@link #SendResult(TransactionBroadcast)}
-         */
-        @Deprecated
-        public SendResult(Transaction tx, TransactionBroadcast broadcast) {
-            this(broadcast);
-        }
-
-        public SendResult(TransactionBroadcast broadcast) {
-            this.tx = broadcast.transaction();
-            this.broadcast = broadcast;
-            this.broadcastComplete = ListenableCompletableFuture.of(broadcast.awaitRelayed().thenApply(TransactionBroadcast::transaction));
-        }
-
-        public Transaction transaction() {
-            return broadcast.transaction();
-        }
-
-        public TransactionBroadcast getBroadcast() {
-            return broadcast;
-        }
-
-        public CompletableFuture<TransactionBroadcast> awaitRelayed() {
-            return broadcast.awaitRelayed();
-        }
+        CompletableFuture<TransactionBroadcast> awaitRelayed();
     }
 
     /**
@@ -4249,7 +4030,7 @@ public class Wallet extends BaseTaggableObject
      * @throws BadWalletEncryptionKeyException if the supplied {@link SendRequest#aesKey} is wrong.
      */
     public Transaction createSend(Address address, Coin value)
-            throws InsufficientMoneyException, BadWalletEncryptionKeyException {
+            throws InsufficientMoneyException, TransactionCompletionException {
         return createSend(address, value, false);
     }
 
@@ -4277,7 +4058,7 @@ public class Wallet extends BaseTaggableObject
      *
      * @param address The Bitcoin address to send the money to.
      * @param value How much currency to send.
-     * @param allowUnconfirmed Wether to allow spending unconfirmed outputs.
+     * @param allowUnconfirmed Whether to allow spending unconfirmed outputs.
      * @return either the created Transaction or null if there are insufficient coins.
      * @throws InsufficientMoneyException if the request could not be completed due to not enough balance.
      * @throws DustySendRequested if the resultant transaction would violate the dust rules.
@@ -4287,7 +4068,7 @@ public class Wallet extends BaseTaggableObject
      * @throws BadWalletEncryptionKeyException if the supplied {@link SendRequest#aesKey} is wrong.
      */
     public Transaction createSend(Address address, Coin value, boolean allowUnconfirmed)
-            throws InsufficientMoneyException, BadWalletEncryptionKeyException {
+            throws InsufficientMoneyException, TransactionCompletionException {
         SendRequest req = SendRequest.to(address, value);
         if (allowUnconfirmed)
             req.allowUnconfirmed();
@@ -4311,7 +4092,7 @@ public class Wallet extends BaseTaggableObject
      * @throws BadWalletEncryptionKeyException if the supplied {@link SendRequest#aesKey} is wrong.
      */
     public Transaction sendCoinsOffline(SendRequest request)
-            throws InsufficientMoneyException, BadWalletEncryptionKeyException {
+            throws InsufficientMoneyException, TransactionCompletionException {
         lock.lock();
         try {
             completeTx(request);
@@ -4349,8 +4130,8 @@ public class Wallet extends BaseTaggableObject
      * @throws MultipleOpReturnRequested if there is more than one OP_RETURN output for the resultant transaction.
      * @throws BadWalletEncryptionKeyException if the supplied {@link SendRequest#aesKey} is wrong.
      */
-    public SendResult sendCoins(TransactionBroadcaster broadcaster, Address to, Coin value)
-            throws InsufficientMoneyException, BadWalletEncryptionKeyException {
+    public TransactionBroadcast sendCoins(TransactionBroadcaster broadcaster, Address to, Coin value)
+            throws InsufficientMoneyException, TransactionCompletionException {
         SendRequest request = SendRequest.to(to, value);
         return sendCoins(broadcaster, request);
     }
@@ -4377,8 +4158,8 @@ public class Wallet extends BaseTaggableObject
      * @throws MultipleOpReturnRequested if there is more than one OP_RETURN output for the resultant transaction.
      * @throws BadWalletEncryptionKeyException if the supplied {@link SendRequest#aesKey} is wrong.
      */
-    public SendResult sendCoins(TransactionBroadcaster broadcaster, SendRequest request)
-            throws InsufficientMoneyException, BadWalletEncryptionKeyException {
+    public TransactionBroadcast sendCoins(TransactionBroadcaster broadcaster, SendRequest request)
+            throws InsufficientMoneyException, TransactionCompletionException {
         // Should not be locked here, as we're going to call into the broadcaster and that might want to hold its
         // own lock. sendCoinsOffline handles everything that needs to be locked.
         checkState(!lock.isHeldByCurrentThread());
@@ -4386,7 +4167,7 @@ public class Wallet extends BaseTaggableObject
         // Commit the TX to the wallet immediately so the spent coins won't be reused.
         // TODO: We should probably allow the request to specify tx commit only after the network has accepted it.
         Transaction tx = sendCoinsOffline(request);
-        SendResult result = new SendResult(broadcaster.broadcastTransaction(tx));
+        TransactionBroadcast result = broadcaster.broadcastTransaction(tx);
         // The tx has been committed to the pending pool by this point (via sendCoinsOffline -> commitTx), so it has
         // a txConfidenceListener registered. Once the tx is broadcast the peers will update the memory pool with the
         // count of seen peers, the memory pool will update the transaction confidence object, that will invoke the
@@ -4410,8 +4191,8 @@ public class Wallet extends BaseTaggableObject
      * @throws MultipleOpReturnRequested if there is more than one OP_RETURN output for the resultant transaction.
      * @throws BadWalletEncryptionKeyException if the supplied {@link SendRequest#aesKey} is wrong.
      */
-    public SendResult sendCoins(SendRequest request)
-            throws InsufficientMoneyException, BadWalletEncryptionKeyException {
+    public TransactionBroadcast sendCoins(SendRequest request)
+            throws InsufficientMoneyException, TransactionCompletionException {
         TransactionBroadcaster broadcaster = vTransactionBroadcaster;
         checkState(broadcaster != null, () ->
                 "no transaction broadcaster is configured");
@@ -4434,7 +4215,7 @@ public class Wallet extends BaseTaggableObject
      * @throws BadWalletEncryptionKeyException if the supplied {@link SendRequest#aesKey} is wrong.
      */
     public Transaction sendCoins(Peer peer, SendRequest request)
-            throws InsufficientMoneyException, BadWalletEncryptionKeyException {
+            throws InsufficientMoneyException, TransactionCompletionException {
         Transaction tx = sendCoinsOffline(request);
         peer.sendMessage(tx);
         return tx;
@@ -4455,7 +4236,7 @@ public class Wallet extends BaseTaggableObject
      *     <li>Broadcast (buffer for send) the transaction to a single remote {@link org.bitcoinj.core.Peer}</li>
      *     <li>Mark {@link TransactionBroadcast#awaitSent()} as complete</li>
      *     <li>Wait for a number of remote peers to confirm they have received the broadcast</li>
-     *     <li>Mark {@link TransactionBroadcast#future()} as complete</li>
+     *     <li>Mark {@link TransactionBroadcast#awaitRelayed()} as complete</li>
      * </ol>
      * @param sendRequest transaction to send
      * @return A future for the transaction broadcast
@@ -4463,7 +4244,7 @@ public class Wallet extends BaseTaggableObject
     public CompletableFuture<TransactionBroadcast> sendTransaction(SendRequest sendRequest) {
         try {
             // Complete successfully when the transaction has been sent (or buffered, at least) to peers.
-            return sendCoins(sendRequest).broadcast.awaitSent();
+            return sendCoins(sendRequest).awaitSent();
         } catch (KeyCrypterException | InsufficientMoneyException e) {
             // We should never try to send more coins than we have, if we do we get an InsufficientMoneyException
             return FutureUtils.failedFuture(e);
@@ -4486,44 +4267,59 @@ public class Wallet extends BaseTaggableObject
      * @return a future for an object that contains transaction confidence information
      */
     public CompletableFuture<TransactionConfidence> waitForConfirmations(Transaction tx, int requiredConfirmations) {
-        return tx.getConfidence().getDepthFuture(requiredConfirmations);
+
+        return getConfidence(tx).getDepthFuture(requiredConfirmations);
+    }
+
+    TransactionConfidence getConfidence(Transaction tx) {
+        return Context.get().getConfidenceTable().getConfidence(tx);
     }
 
     /**
      * Class of exceptions thrown in {@link Wallet#completeTx(SendRequest)}.
      */
-    public static class CompletionException extends RuntimeException {
-        public CompletionException() {
+    public static class TransactionCompletionException extends RuntimeException {
+        public TransactionCompletionException() {
             super();
         }
 
-        public CompletionException(Throwable throwable) {
+        public TransactionCompletionException(Throwable throwable) {
             super(throwable);
+        }
+        public TransactionCompletionException(String message) {
+            super(message);
         }
     }
     /**
      * Thrown if the resultant transaction would violate the dust rules (an output that's too small to be worthwhile).
      */
-    public static class DustySendRequested extends CompletionException {}
+    public static class DustySendRequested extends TransactionCompletionException {}
     /**
      * Thrown if there is more than one OP_RETURN output for the resultant transaction.
      */
-    public static class MultipleOpReturnRequested extends CompletionException {}
+    public static class MultipleOpReturnRequested extends TransactionCompletionException {}
     /**
      * Thrown when we were trying to empty the wallet, and the total amount of money we were trying to empty after
      * being reduced for the fee was smaller than the min payment. Note that the missing field will be null in this
      * case.
      */
-    public static class CouldNotAdjustDownwards extends CompletionException {}
+    public static class CouldNotAdjustDownwards extends TransactionCompletionException {
+        CouldNotAdjustDownwards() {
+            super();
+        }
+        CouldNotAdjustDownwards(Coin value, Coin nonDustAmout) {
+            super(String.format("Value %s is below non-dust threshold of %s", value.toFriendlyString(), nonDustAmout.toFriendlyString()));
+        }
+    }
     /**
      * Thrown if the resultant transaction is too big for Bitcoin to process. Try breaking up the amounts of value.
      */
-    public static class ExceededMaxTransactionSize extends CompletionException {}
+    public static class ExceededMaxTransactionSize extends TransactionCompletionException {}
     /**
      * Thrown if the private keys and seed of this wallet cannot be decrypted due to the supplied encryption
      * key or password being wrong.
      */
-    public static class BadWalletEncryptionKeyException extends CompletionException {
+    public static class BadWalletEncryptionKeyException extends TransactionCompletionException {
         public BadWalletEncryptionKeyException(Throwable throwable) {
             super(throwable);
         }
@@ -4542,7 +4338,7 @@ public class Wallet extends BaseTaggableObject
      * @throws MultipleOpReturnRequested if there is more than one OP_RETURN output for the resultant transaction.
      * @throws BadWalletEncryptionKeyException if the supplied {@link SendRequest#aesKey} is wrong.
      */
-    public void completeTx(SendRequest req) throws InsufficientMoneyException, BadWalletEncryptionKeyException {
+    public void completeTx(SendRequest req) throws InsufficientMoneyException, TransactionCompletionException {
         lock.lock();
         try {
             checkArgument(!req.completed, () ->
@@ -4608,7 +4404,7 @@ public class Wallet extends BaseTaggableObject
                 CoinSelector selector = req.coinSelector == null ? coinSelector : req.coinSelector;
                 bestCoinSelection = selector.select((Coin) network.maxMoney(), candidates);
                 candidates = null;  // Selector took ownership and might have changed candidates. Don't access again.
-                req.tx.getOutput(0).setValue(bestCoinSelection.totalValue());
+                req.tx.replaceOutput(0, req.tx.getOutput(0).withValue(bestCoinSelection.totalValue()));
                 log.info("  emptying {}", bestCoinSelection.totalValue().toFriendlyString());
             }
 
@@ -4622,7 +4418,7 @@ public class Wallet extends BaseTaggableObject
 
             if (updatedOutputValues != null) {
                 for (int i = 0; i < updatedOutputValues.size(); i++) {
-                    req.tx.getOutput(i).setValue(updatedOutputValues.get(i));
+                    req.tx.replaceOutput(i, req.tx.getOutput(i).withValue(updatedOutputValues.get(i)));
                 }
             }
 
@@ -4640,14 +4436,14 @@ public class Wallet extends BaseTaggableObject
                 signTransaction(req);
 
             // Check size.
-            final int size = req.tx.serialize().length;
+            final int size = req.tx.messageSize();
             if (size > Transaction.MAX_STANDARD_TX_SIZE)
                 throw new ExceededMaxTransactionSize();
 
             // Label the transaction as being self created. We can use this later to spend its change output even before
             // the transaction is confirmed. We deliberately won't bother notifying listeners here as there's not much
             // point - the user isn't interested in a confidence transition they made themselves.
-            req.tx.getConfidence().setSource(TransactionConfidence.Source.SELF);
+            getConfidence(req.tx).setSource(TransactionConfidence.Source.SELF);
             // Label the transaction as being a user requested payment. This can be used to render GUI wallet
             // transaction lists more appropriately, especially when the wallet starts to generate transactions itself
             // for internal purposes.
@@ -4668,7 +4464,7 @@ public class Wallet extends BaseTaggableObject
      * @param inputs a list of possibly unconnected/unvalued inputs (e.g. from a spend request)
      * @return a list of the same inputs, but connected/valued if not previously valued and found in wallet
      */
-    @VisibleForTesting
+    // For testing only
     static List<TransactionInput> connectInputs(List<TransactionOutput> candidates, List<TransactionInput> inputs) {
         return inputs.stream()
                 .map(in -> candidates.stream()
@@ -4721,8 +4517,8 @@ public class Wallet extends BaseTaggableObject
                     // We assume if its already signed, its hopefully got a SIGHASH type that will not invalidate when
                     // we sign missing pieces (to check this would require either assuming any signatures are signing
                     // standard output types or a way to get processed signatures out of script execution)
-                    txIn.getScriptSig().correctlySpends(tx, i, txIn.getWitness(), connectedOutput.getValue(),
-                            connectedOutput.getScriptPubKey(), Script.ALL_VERIFY_FLAGS);
+                    ScriptExecution.correctlySpends(txIn.getScriptSig(), tx, i, txIn.getWitness(), connectedOutput.getValue(),
+                            connectedOutput.getScriptPubKey(), ScriptExecution.ALL_VERIFY_FLAGS);
                     log.warn("Input {} already correctly spends output, assuming SIGHASH type used will be safe and skipping signing.", i);
                     continue;
                 } catch (ScriptException e) {
@@ -4730,10 +4526,11 @@ public class Wallet extends BaseTaggableObject
                     // Expected.
                 }
 
-                RedeemData redeemData = txIn.getConnectedRedeemData(maybeDecryptingKeyBag);
+                RedeemData redeemData = maybeDecryptingKeyBag.getConnectedRedeemData(txIn);
                 Objects.requireNonNull(redeemData, () ->
                         "Transaction exists in wallet that we cannot redeem: " + txIn.getOutpoint().hash());
-                txIn.setScriptSig(scriptPubKey.createEmptyInputScript(redeemData.keys.get(0), redeemData.redeemScript));
+                tx.replaceInput(i, txIn.withScriptSig(scriptPubKey.createEmptyInputScript(redeemData.keys.get(0),
+                        redeemData.redeemScript)));
             }
 
             TransactionSigner.ProposedTransaction proposal = new TransactionSigner.ProposedTransaction(tx);
@@ -4753,16 +4550,15 @@ public class Wallet extends BaseTaggableObject
 
     /**
      * Reduce the value of the first output of a transaction to pay the given feePerKb as appropriate for its size.
-     * If ensureMinRequiredFee is true, feePerKb is set to at least {@link Transaction#REFERENCE_DEFAULT_MIN_TX_FEE}.
+     * If ensureMinRequiredFee is true, feePerKb is set to at least {@link Transaction#REFERENCE_DEFAULT_MIN_TX_FEE_RATE}.
+     * @return true if output is not dust
      */
     private boolean adjustOutputDownwardsForFee(Transaction tx, CoinSelection coinSelection, Coin feePerKb,
             boolean ensureMinRequiredFee) {
-        if (ensureMinRequiredFee && feePerKb.compareTo(Transaction.REFERENCE_DEFAULT_MIN_TX_FEE) < 0)
-            feePerKb = Transaction.REFERENCE_DEFAULT_MIN_TX_FEE;
-        final int vsize = tx.getVsize() + estimateVirtualBytesForSigning(coinSelection);
-        Coin fee = feePerKb.multiply(vsize).divide(1000);
+        Coin fee = estimateFees(tx, coinSelection, feePerKb, ensureMinRequiredFee);
         TransactionOutput output = tx.getOutput(0);
-        output.setValue(output.getValue().subtract(fee));
+        output = output.withValue(output.getValue().subtract(fee));
+        tx.replaceOutput(0, output);
         return !output.isDust();
     }
 
@@ -4792,7 +4588,7 @@ public class Wallet extends BaseTaggableObject
                                         (!excludeImmatureCoinbases || isTransactionMature(output.getParentTransaction())))
                     .collect(StreamUtils.toUnmodifiableList());
             } else {
-                candidates = calculateAllSpendCandidatesFromUTXOProvider(excludeImmatureCoinbases);
+                candidates = calculateAllSpendCandidatesFromUTXOProviderInternal(excludeImmatureCoinbases);
             }
             return candidates;
         } finally {
@@ -4834,13 +4630,18 @@ public class Wallet extends BaseTaggableObject
      * Returns the spendable candidates from the {@link UTXOProvider} based on keys that the wallet contains.
      * @return The list of candidates.
      */
+    @Deprecated
     protected List<TransactionOutput> calculateAllSpendCandidatesFromUTXOProvider(boolean excludeImmatureCoinbases) {
+        return calculateAllSpendCandidatesFromUTXOProviderInternal(excludeImmatureCoinbases);
+    }
+
+    private List<TransactionOutput> calculateAllSpendCandidatesFromUTXOProviderInternal(boolean excludeImmatureCoinbases) {
         checkState(lock.isHeldByCurrentThread());
         UTXOProvider utxoProvider = Objects.requireNonNull(vUTXOProvider, "No UTXO provider has been set");
         List<TransactionOutput> candidates = new LinkedList<>();
         try {
             int chainHeight = utxoProvider.getChainHeadHeight();
-            for (UTXO output : getStoredOutputsFromUTXOProvider()) {
+            for (UTXO output : getStoredOutputsFromUTXOProviderInternal()) {
                 boolean coinbase = output.isCoinbase();
                 int depth = chainHeight - output.getHeight() + 1; // the current depth of the output (1 = same as head).
                 // Do not try and spend coinbases that were mined too recently, the protocol forbids it.
@@ -4856,14 +4657,14 @@ public class Wallet extends BaseTaggableObject
         for (Transaction tx : pending.values()) {
             // Remove the spent outputs.
             for (TransactionInput input : tx.getInputs()) {
-                if (input.getConnectedOutput().isMine(this)) {
+                if (isMine(input.getConnectedOutput())) {
                     candidates.remove(input.getConnectedOutput());
                 }
             }
             // Add change outputs. Do not try and spend coinbases that were mined too recently, the protocol forbids it.
             if (!excludeImmatureCoinbases || isTransactionMature(tx)) {
                 for (TransactionOutput output : tx.getOutputs()) {
-                    if (output.isAvailableForSpending() && output.isMine(this)) {
+                    if (output.isAvailableForSpending() && isMine(output)) {
                         candidates.add(output);
                     }
                 }
@@ -4877,13 +4678,19 @@ public class Wallet extends BaseTaggableObject
      * wallet contains.
      * @return The list of stored outputs.
      */
+    @Deprecated
     protected List<UTXO> getStoredOutputsFromUTXOProvider() throws UTXOProviderException {
+        return getStoredOutputsFromUTXOProviderInternal();
+    }
+
+    private List<UTXO> getStoredOutputsFromUTXOProviderInternal() throws UTXOProviderException {
         UTXOProvider utxoProvider = Objects.requireNonNull(vUTXOProvider, "No UTXO provider has been set");
-        List<UTXO> candidates = new ArrayList<>();
-        List<ECKey> keys = getImportedKeys();
-        keys.addAll(getActiveKeyChain().getLeafKeys());
-        candidates.addAll(utxoProvider.getOpenTransactionOutputs(keys));
-        return candidates;
+        List<ECKey> keys = Stream.concat(
+                        getImportedKeys().stream(),
+                        getActiveKeyChain().getLeafKeys().stream())
+                .map(ECKey::fromPublicOnly) // don't pass private keys to UTXO provider
+                .collect(Collectors.toList());
+        return Collections.unmodifiableList(new ArrayList<>(utxoProvider.getOpenTransactionOutputs(keys)));
     }
 
     /** Returns the default {@link CoinSelector} object that is used by this wallet if no custom selector is specified. */
@@ -4899,7 +4706,9 @@ public class Wallet extends BaseTaggableObject
     /**
      * Get the {@link UTXOProvider}.
      * @return The UTXO provider.
+     * @deprecated Use a UTXOProvider separate from the wallet if you want to search an external source for UTXOs.
      */
+    @Deprecated
     @Nullable public UTXOProvider getUTXOProvider() {
         lock.lock();
         try {
@@ -4917,8 +4726,15 @@ public class Wallet extends BaseTaggableObject
      *
      * <p>Note that the associated provider must be reattached after a wallet is loaded from disk.
      * The association is not serialized.</p>
+     * @deprecated Use a UTXOProvider separate from the wallet if you want to search an external source for UTXOs.
      */
+    @Deprecated
     public void setUTXOProvider(@Nullable UTXOProvider provider) {
+        setUTXOProviderInternal(provider);
+    }
+
+    @VisibleForTesting
+    public void setUTXOProviderInternal(@Nullable UTXOProvider provider) {
         lock.lock();
         try {
             checkArgument(provider == null || provider.network() == network);
@@ -5025,23 +4841,25 @@ public class Wallet extends BaseTaggableObject
             // because there are so many ways the block can be invalid.
 
             // Avoid spuriously informing the user of wallet/tx confidence changes whilst we're re-organizing.
-            checkState(confidenceChanged.size() == 0);
+            checkState(confidenceChanged.isEmpty());
             checkState(!insideReorg);
             insideReorg = true;
             checkState(onWalletChangedSuppressions == 0);
             onWalletChangedSuppressions++;
 
-            // Map block hash to transactions that appear in it. We ensure that the map values are sorted according
-            // to their relative position within those blocks.
-            ArrayListMultimap<Sha256Hash, TxOffsetPair> mapBlockTx = ArrayListMultimap.create();
+            // Map block hash to transactions that appear in it. We ensure that the map values (lists) are
+            // sorted according to their relative position within those blocks, by sorting each list
+            // with our custom TxOffsetPair.compareTo().
+            Map<Sha256Hash, List<TxOffsetPair>> mapBlockTx = new HashMap<>();
             for (Transaction tx : getTransactions(true)) {
                 Map<Sha256Hash, Integer> appearsIn = tx.getAppearsInHashes();
                 if (appearsIn == null) continue;  // Pending.
                 for (Map.Entry<Sha256Hash, Integer> block : appearsIn.entrySet())
-                    mapBlockTx.put(block.getKey(), new TxOffsetPair(tx, block.getValue()));
+                    mapBlockTx.computeIfAbsent(block.getKey(), k -> new ArrayList<>())
+                            .add(new TxOffsetPair(tx, block.getValue()));
             }
             for (Sha256Hash blockHash : mapBlockTx.keySet())
-                Collections.sort(mapBlockTx.get(blockHash));
+                Collections.sort(mapBlockTx.get(blockHash));    // Sort each List<TxOffsetPair>>
 
             List<Sha256Hash> oldBlockHashes = new ArrayList<>(oldBlocks.size());
             log.info("Old part of chain (top to bottom):");
@@ -5059,7 +4877,7 @@ public class Wallet extends BaseTaggableObject
             // For each block in the old chain, disconnect the transactions in reverse order.
             List<Transaction> oldChainTxns = new LinkedList<>();
             for (Sha256Hash blockHash : oldBlockHashes) {
-                for (TxOffsetPair pair : mapBlockTx.get(blockHash)) {
+                for (TxOffsetPair pair : mapBlockTx.getOrDefault(blockHash, Collections.emptyList())) {
                     Transaction tx = pair.tx;
                     final Sha256Hash txHash = tx.getTxId();
                     if (tx.isCoinBase()) {
@@ -5077,7 +4895,7 @@ public class Wallet extends BaseTaggableObject
                         for (TransactionOutput output : tx.getOutputs()) {
                             TransactionInput input = output.getSpentBy();
                             if (input != null) {
-                                if (output.isMineOrWatched(this))
+                                if (isMineOrWatched(output))
                                     checkState(myUnspents.add(output));
                                 input.disconnect();
                             }
@@ -5098,7 +4916,7 @@ public class Wallet extends BaseTaggableObject
                 if (tx.isCoinBase()) continue;
                 log.info("  ->pending {}", tx.getTxId());
 
-                tx.getConfidence().setConfidenceType(ConfidenceType.PENDING);  // Wipe height/depth/work data.
+                getConfidence(tx).setConfidenceType(ConfidenceType.PENDING);  // Wipe height/depth/work data.
                 confidenceChanged.put(tx, TransactionConfidence.Listener.ChangeReason.TYPE);
                 addWalletTransaction(Pool.PENDING, tx);
                 updateForSpends(tx, false);
@@ -5128,7 +4946,7 @@ public class Wallet extends BaseTaggableObject
             // conflict.
             for (StoredBlock block : newBlocks) {
                 log.info("Replaying block {}", block.getHeader().getHashAsString());
-                for (TxOffsetPair pair : mapBlockTx.get(block.getHeader().getHash())) {
+                for (TxOffsetPair pair : mapBlockTx.getOrDefault(block.getHeader().getHash(), Collections.emptyList())) {
                     log.info("  tx {}", pair.tx.getTxId());
                     try {
                         receive(pair.tx, block, BlockChain.NewBlockType.BEST_CHAIN, pair.offset);
@@ -5159,8 +4977,8 @@ public class Wallet extends BaseTaggableObject
      */
     private void subtractDepth(int depthToSubtract, Collection<Transaction> transactions) {
         for (Transaction tx : transactions) {
-            if (tx.getConfidence().getConfidenceType() == ConfidenceType.BUILDING) {
-                tx.getConfidence().setDepthInBlocks(tx.getConfidence().getDepthInBlocks() - depthToSubtract);
+            if (getConfidence(tx).getConfidenceType() == ConfidenceType.BUILDING) {
+                getConfidence(tx).setDepthInBlocks(getConfidence(tx).getDepthInBlocks() - depthToSubtract);
                 confidenceChanged.put(tx, TransactionConfidence.Listener.ChangeReason.DEPTH);
             }
         }
@@ -5189,21 +5007,15 @@ public class Wallet extends BaseTaggableObject
     private void calcBloomOutPointsLocked() {
         // TODO: This could be done once and then kept up to date.
         bloomOutPoints.clear();
-        Set<Transaction> all = new HashSet<>();
-        all.addAll(unspent.values());
-        all.addAll(spent.values());
-        all.addAll(pending.values());
-        for (Transaction tx : all) {
-            for (TransactionOutput out : tx.getOutputs()) {
-                try {
-                    if (isTxOutputBloomFilterable(out))
-                        bloomOutPoints.add(out.getOutPointFor());
-                } catch (ScriptException e) {
-                    // If it is ours, we parsed the script correctly, so this shouldn't happen.
-                    throw new RuntimeException(e);
-                }
-            }
-        }
+        // Search unspent, spent, and pending for all TransactionOutputs that are bloom filterable and
+        // then collect a list of the corresponding TransactionOutPoints.
+        List<TransactionOutPoint> outPoints = Stream.of(unspent.values(), spent.values(), pending.values())
+                .flatMap(Collection::stream)
+                .flatMap(tx -> tx.getOutputs().stream())
+                .filter(this::isTxOutputBloomFilterable)
+                .map(TransactionOutput::getOutPointFor)
+                .collect(Collectors.toList());
+        bloomOutPoints.addAll(outPoints);
     }
 
     @Override @GuardedBy("keyChainGroupLock")
@@ -5268,8 +5080,8 @@ public class Wallet extends BaseTaggableObject
                     // Only add long (at least 64 bit) data to the bloom filter.
                     // If any long constants become popular in scripts, we will need logic
                     // here to exclude them.
-                    if (!chunk.isOpCode() && (chunk.data != null) && chunk.data.length >= MINIMUM_BLOOM_DATA_LENGTH) {
-                        filter.insert(chunk.data);
+                    if (!chunk.isOpCode() && (chunk.pushData() != null) && chunk.pushData().length >= MINIMUM_BLOOM_DATA_LENGTH) {
+                        filter.insert(chunk.pushData());
                     }
                 }
             }
@@ -5286,7 +5098,7 @@ public class Wallet extends BaseTaggableObject
         Script script = out.getScriptPubKey();
         boolean isScriptTypeSupported = ScriptPattern.isP2PK(script) || ScriptPattern.isP2SH(script)
                 || ScriptPattern.isP2WPKH(script) || ScriptPattern.isP2WSH(script);
-        return (isScriptTypeSupported && out.isMine(this)) || watchedScripts.contains(script);
+        return (isScriptTypeSupported && isMine(out)) || watchedScripts.contains(script);
     }
 
     /**
@@ -5446,15 +5258,17 @@ public class Wallet extends BaseTaggableObject
                         ByteBuffer.wrap(req.tx.getOutput(i).serialize()), tx);
                 if (req.recipientsPayFees) {
                     // Subtract fee equally from each selected recipient
-                    output.setValue(output.getValue().subtract(fee.divide(req.tx.getOutputs().size())));
+                    output = output.withValue(output.getValue().subtract(fee.divide(req.tx.getOutputs().size())));
                     // first receiver pays the remainder not divisible by output count
                     if (i == 0) {
-                        output.setValue(
-                                output.getValue().subtract(fee.divideAndRemainder(req.tx.getOutputs().size())[1])); // Subtract fee equally from each selected recipient
+                        // Subtract fee equally from each selected recipient
+                        Coin feeRemainder = fee.divideAndRemainder(req.tx.getOutputs().size())[1];
+                        output = output.withValue(output.getValue().subtract(feeRemainder));
                     }
                     result.updatedOutputValues.add(output.getValue());
-                    if (output.getMinNonDustValue().isGreaterThan(output.getValue())) {
-                        throw new CouldNotAdjustDownwards();
+                    Coin nonDustValue = output.getMinNonDustValue();
+                    if (output.getValue().isLessThan(nonDustValue)) {
+                        throw new CouldNotAdjustDownwards(output.getValue(), nonDustValue);
                     }
                 }
                 tx.addOutput(output);
@@ -5466,7 +5280,7 @@ public class Wallet extends BaseTaggableObject
             // Can we afford this?
             if (selection.totalValue().compareTo(valueNeeded) < 0) {
                 Coin valueMissing = valueNeeded.subtract(selection.totalValue());
-                throw new InsufficientMoneyException(valueMissing);
+                throw new InsufficientMoneyException(valueMissing, selection.totalValue(), value, fee);
             }
             Coin change = selection.totalValue().subtract(valueNeeded);
             if (change.isGreaterThan(Coin.ZERO)) {
@@ -5480,9 +5294,10 @@ public class Wallet extends BaseTaggableObject
                     // This would be against the purpose of the all-inclusive feature.
                     // So instead we raise the change and deduct from the first recipient.
                     Coin missingToNotBeDust = changeOutput.getMinNonDustValue().subtract(changeOutput.getValue());
-                    changeOutput.setValue(changeOutput.getValue().add(missingToNotBeDust));
+                    changeOutput = changeOutput.withValue(changeOutput.getValue().add(missingToNotBeDust));
                     TransactionOutput firstOutput = tx.getOutput(0);
-                    firstOutput.setValue(firstOutput.getValue().subtract(missingToNotBeDust));
+                    firstOutput = firstOutput.withValue(firstOutput.getValue().subtract(missingToNotBeDust));
+                    tx.replaceOutput(0, firstOutput);
                     result.updatedOutputValues.set(0, firstOutput.getValue());
                     if (firstOutput.isDust()) {
                         throw new CouldNotAdjustDownwards();
@@ -5509,12 +5324,7 @@ public class Wallet extends BaseTaggableObject
                 checkState(!input.hasWitness());
             }
 
-            Coin feePerKb = (needAtLeastReferenceFee && req.feePerKb.compareTo(Transaction.REFERENCE_DEFAULT_MIN_TX_FEE) < 0)
-                    ? Transaction.REFERENCE_DEFAULT_MIN_TX_FEE
-                    : req.feePerKb;
-
-            final int vsize = tx.getVsize() + estimateVirtualBytesForSigning(selection);
-            Coin feeNeeded = feePerKb.multiply(vsize).divide(1000);
+            Coin feeNeeded = estimateFees(tx, selection, req.feePerKb, needAtLeastReferenceFee);
 
             if (!fee.isLessThan(feeNeeded)) {
                 // Done, enough fee included.
@@ -5530,39 +5340,46 @@ public class Wallet extends BaseTaggableObject
 
     private void addSuppliedInputs(Transaction tx, List<TransactionInput> originalInputs) {
         for (TransactionInput input : originalInputs)
-            tx.addInput(TransactionInput.read(ByteBuffer.wrap(input.bitcoinSerialize()), tx));
+            tx.addInput(TransactionInput.read(ByteBuffer.wrap(input.serialize()), tx));
     }
 
-    private int estimateVirtualBytesForSigning(CoinSelection selection) {
-        int vsize = 0;
-        for (TransactionOutput output : selection.outputs()) {
-            try {
-                Script script = output.getScriptPubKey();
-                ECKey key = null;
-                Script redeemScript = null;
-                if (ScriptPattern.isP2PKH(script)) {
-                    key = findKeyFromPubKeyHash(ScriptPattern.extractHashFromP2PKH(script), ScriptType.P2PKH);
-                    Objects.requireNonNull(key, "Coin selection includes unspendable outputs");
-                    vsize += script.getNumberOfBytesRequiredToSpend(key, redeemScript);
-                } else if (ScriptPattern.isP2WPKH(script)) {
-                    key = findKeyFromPubKeyHash(ScriptPattern.extractHashFromP2WH(script), ScriptType.P2WPKH);
-                    Objects.requireNonNull(key, "Coin selection includes unspendable outputs");
-                    vsize += IntMath.divide(script.getNumberOfBytesRequiredToSpend(key, redeemScript), 4,
-                            RoundingMode.CEILING); // round up
-                } else if (ScriptPattern.isP2SH(script)) {
-                    redeemScript = findRedeemDataFromScriptHash(ScriptPattern.extractHashFromP2SH(script)).redeemScript;
-                    Objects.requireNonNull(redeemScript, "Coin selection includes unspendable outputs");
-                    vsize += script.getNumberOfBytesRequiredToSpend(key, redeemScript);
-                } else {
-                    vsize += script.getNumberOfBytesRequiredToSpend(key, redeemScript);
-                }
-            } catch (ScriptException e) {
-                // If this happens it means an output script in a wallet tx could not be understood. That should never
-                // happen, if it does it means the wallet has got into an inconsistent state.
-                throw new IllegalStateException(e);
+    private Coin estimateFees(Transaction tx, CoinSelection coinSelection, Coin requestedFeePerKb, boolean ensureMinRequiredFee) {
+        Coin feePerKb = (ensureMinRequiredFee && requestedFeePerKb.isLessThan(Transaction.REFERENCE_DEFAULT_MIN_TX_FEE_RATE))
+                ? Transaction.REFERENCE_DEFAULT_MIN_TX_FEE_RATE
+                : requestedFeePerKb;
+        int vSize = tx.getVsize() + estimateVirtualBytesForSigning(coinSelection.outputs());
+        return feePerKb.multiply(vSize).divide(1000);
+    }
+
+    private int estimateVirtualBytesForSigning(List<TransactionOutput> outputs) {
+        return outputs.stream()
+                .map(TransactionOutput::getScriptPubKey)
+                .mapToInt(this::estimateVirtualBytesForSigning)
+                .sum();
+    }
+
+    private int estimateVirtualBytesForSigning(Script script) {
+        try {
+            if (ScriptPattern.isP2PKH(script)) {
+                ECKey key = findKeyFromPubKeyHash(ScriptPattern.extractHashFromP2PKH(script), ScriptType.P2PKH);
+                Objects.requireNonNull(key, "Coin selection includes unspendable outputs");
+                return script.getNumberOfBytesRequiredToSpend(key, null);
+            } else if (ScriptPattern.isP2WPKH(script)) {
+                ECKey key = findKeyFromPubKeyHash(ScriptPattern.extractHashFromP2WH(script), ScriptType.P2WPKH);
+                Objects.requireNonNull(key, "Coin selection includes unspendable outputs");
+                return Transaction.calculateVirtualTransactionSize(script.getNumberOfBytesRequiredToSpend(null, null));
+            } else if (ScriptPattern.isP2SH(script)) {
+                Script redeemScript = findRedeemDataFromScriptHash(ScriptPattern.extractHashFromP2SH(script)).redeemScript;
+                Objects.requireNonNull(redeemScript, "Coin selection includes unspendable outputs");
+                return script.getNumberOfBytesRequiredToSpend(null, redeemScript);
+            } else {
+                return script.getNumberOfBytesRequiredToSpend(null, null);
             }
+        } catch (ScriptException e) {
+            // If this happens it means an output script in a wallet tx could not be understood. That should never
+            // happen, if it does it means the wallet has got into an inconsistent state.
+            throw new IllegalStateException(e);
         }
-        return vsize;
     }
 
     //endregion
@@ -5591,7 +5408,7 @@ public class Wallet extends BaseTaggableObject
      * re-organisation of the wallet contents on the block chain. For instance, in future the wallet may choose to
      * optimise itself to reduce fees or improve privacy.</p>
      */
-    public void setTransactionBroadcaster(@Nullable org.bitcoinj.core.TransactionBroadcaster broadcaster) {
+    public void setTransactionBroadcaster(org.bitcoinj.core.@Nullable TransactionBroadcaster broadcaster) {
         Transaction[] toBroadcast = {};
         lock.lock();
         try {
@@ -5608,7 +5425,7 @@ public class Wallet extends BaseTaggableObject
         // Don't hold the wallet lock whilst doing this, so if the broadcaster accesses the wallet at some point there
         // is no inversion.
         for (Transaction tx : toBroadcast) {
-            ConfidenceType confidenceType = tx.getConfidence().getConfidenceType();
+            ConfidenceType confidenceType = getConfidence(tx).getConfidenceType();
             checkState(confidenceType == ConfidenceType.PENDING || confidenceType == ConfidenceType.IN_CONFLICT, () ->
                     "Tx " + tx.getTxId() + ": expected PENDING or IN_CONFLICT, was " + confidenceType);
             // Re-broadcast even if it's marked as already seen for two reasons
@@ -5646,24 +5463,6 @@ public class Wallet extends BaseTaggableObject
         saveNow();
     }
 
-    /** @deprecated use {@link #setKeyRotationTime(Instant)} */
-    @Deprecated
-    public void setKeyRotationTime(long timeSecs) {
-        if (timeSecs == 0)
-            setKeyRotationTime((Instant) null);
-        else
-            setKeyRotationTime(Instant.ofEpochSecond(timeSecs));
-    }
-
-    /** @deprecated use {@link #setKeyRotationTime(Instant)} */
-    @Deprecated
-    public void setKeyRotationTime(@Nullable Date time) {
-        if (time == null)
-            setKeyRotationTime((Instant) null);
-        else
-            setKeyRotationTime(Instant.ofEpochMilli(time.getTime()));
-    }
-
     /**
      * Returns the key rotation time, or empty if unconfigured. See {@link #setKeyRotationTime(Instant)} for a description
      * of the field.
@@ -5672,20 +5471,10 @@ public class Wallet extends BaseTaggableObject
         return Optional.ofNullable(vKeyRotationTime);
     }
 
-    /** @deprecated use {@link #keyRotationTime()} */
-    @Deprecated
-    public @Nullable Date getKeyRotationTime() {
-        Instant keyRotationTime = vKeyRotationTime;
-        if (keyRotationTime != null)
-            return Date.from(keyRotationTime);
-        else
-            return null;
-    }
-
     /** Returns whether the keys creation time is before the key rotation time, if one was set. */
     public boolean isKeyRotating(ECKey key) {
         Instant keyRotationTime = vKeyRotationTime;
-        return keyRotationTime != null && key.creationTime().orElse(Instant.EPOCH).isBefore(keyRotationTime);
+        return keyRotationTime != null && key.getCreationTime().orElse(Instant.EPOCH).isBefore(keyRotationTime);
     }
 
     /**
@@ -5702,7 +5491,7 @@ public class Wallet extends BaseTaggableObject
      * @return A list of transactions that the wallet just made/will make for internal maintenance. Might be empty.
      * @throws org.bitcoinj.wallet.DeterministicUpgradeRequiresPassword if key rotation requires the users password.
      */
-    public ListenableCompletableFuture<List<Transaction>> doMaintenance(@Nullable AesKey aesKey, boolean signAndSend)
+    public CompletableFuture<List<Transaction>> doMaintenance(@Nullable AesKey aesKey, boolean signAndSend)
             throws DeterministicUpgradeRequiresPassword {
         return doMaintenance(KeyChainGroupStructure.BIP32, aesKey, signAndSend);
     }
@@ -5722,7 +5511,7 @@ public class Wallet extends BaseTaggableObject
      * @return A list of transactions that the wallet just made/will make for internal maintenance. Might be empty.
      * @throws org.bitcoinj.wallet.DeterministicUpgradeRequiresPassword if key rotation requires the users password.
      */
-    public ListenableCompletableFuture<List<Transaction>> doMaintenance(KeyChainGroupStructure structure,
+    public CompletableFuture<List<Transaction>> doMaintenance(KeyChainGroupStructure structure,
             @Nullable AesKey aesKey, boolean signAndSend) throws DeterministicUpgradeRequiresPassword {
         List<Transaction> txns;
         lock.lock();
@@ -5730,7 +5519,7 @@ public class Wallet extends BaseTaggableObject
         try {
             txns = maybeRotateKeys(structure, aesKey, signAndSend);
             if (!signAndSend)
-                return ListenableCompletableFuture.completedFuture(txns);
+                return CompletableFuture.completedFuture(txns);
         } finally {
             keyChainGroupLock.unlock();
             lock.unlock();
@@ -5755,7 +5544,7 @@ public class Wallet extends BaseTaggableObject
                 log.error("Failed to broadcast rekey tx", e);
             }
         }
-        return ListenableCompletableFuture.of(FutureUtils.allAsList(futures));
+        return FutureUtils.allAsList(futures);
     }
 
     // Checks to see if any coins are controlled by rotating keys and if so, spends them.
@@ -5848,10 +5637,12 @@ public class Wallet extends BaseTaggableObject
             // have already got stuck double spends in their wallet due to the Bloom-filtering block reordering
             // bug that was fixed in 0.10, thus, making a re-key transaction depend on those would cause it to
             // never confirm at all.
+            List<TransactionOutPoint> excluded = others.stream()
+                    .flatMap(tx -> tx.getInputs().stream())
+                    .map(TransactionInput::getOutpoint)
+                    .collect(StreamUtils.toUnmodifiableList());
             CoinSelector keyTimeSelector = new KeyTimeCoinSelector(this, time, true);
-            FilteringCoinSelector selector = new FilteringCoinSelector(keyTimeSelector);
-            for (Transaction other : others)
-                selector.excludeOutputsSpentBy(other);
+            FilteringCoinSelector selector = new FilteringCoinSelector(keyTimeSelector, excluded);
             // TODO: Make this use the standard SendRequest.
             CoinSelection toMove = selector.select(Coin.ZERO, calculateAllSpendCandidates());
             if (toMove.totalValue().equals(Coin.ZERO)) return null;  // Nothing to do.
@@ -5861,18 +5652,18 @@ public class Wallet extends BaseTaggableObject
             }
             // When not signing, don't waste addresses.
             rekeyTx.addOutput(toMove.totalValue(), sign ? freshReceiveAddress() : currentReceiveAddress());
-            if (!adjustOutputDownwardsForFee(rekeyTx, toMove, Transaction.DEFAULT_TX_FEE, true)) {
+            if (!adjustOutputDownwardsForFee(rekeyTx, toMove, Transaction.DEFAULT_TX_FEE_RATE, true)) {
                 log.error("Failed to adjust rekey tx for fees.");
                 return null;
             }
-            rekeyTx.getConfidence().setSource(TransactionConfidence.Source.SELF);
+            getConfidence(rekeyTx).setSource(TransactionConfidence.Source.SELF);
             rekeyTx.setPurpose(Transaction.Purpose.KEY_ROTATION);
             SendRequest req = SendRequest.forTx(rekeyTx);
             req.aesKey = aesKey;
             if (sign)
                 signTransaction(req);
             // KeyTimeCoinSelector should never select enough inputs to push us oversize.
-            checkState(rekeyTx.serialize().length < Transaction.MAX_STANDARD_TX_SIZE);
+            checkState(rekeyTx.messageSize() < Transaction.MAX_STANDARD_TX_SIZE);
             return rekeyTx;
         } catch (VerificationException e) {
             throw new RuntimeException(e);  // Cannot happen.

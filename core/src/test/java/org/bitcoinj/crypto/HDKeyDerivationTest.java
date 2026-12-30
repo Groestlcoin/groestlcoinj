@@ -43,7 +43,7 @@ public class HDKeyDerivationTest {
 
     @Test
     public void testDeriveFromPrivateParent() {
-        DeterministicKey parent = new DeterministicKey(HDPath.M(), new byte[32], BigInteger.TEN,
+        DeterministicKey parent = new DeterministicKey(HDPath.partial(), new byte[32], BigInteger.TEN,
                 null);
         assertFalse(parent.isPubKeyOnly());
         assertFalse(parent.isEncrypted());
@@ -74,8 +74,8 @@ public class HDKeyDerivationTest {
 
     @Test
     public void testDeriveFromPublicParent() {
-        DeterministicKey parent = new DeterministicKey(HDPath.M(), new byte[32], BigInteger.TEN,
-                null).dropPrivateBytes();
+        DeterministicKey parent = new DeterministicKey(HDPath.partial(), new byte[32], BigInteger.TEN,
+                null).withoutPrivateKey();
         assertTrue(parent.isPubKeyOnly());
         assertFalse(parent.isEncrypted());
 
@@ -103,7 +103,7 @@ public class HDKeyDerivationTest {
 
     @Test
     public void testDeriveFromEncryptedParent() {
-        DeterministicKey parent = new DeterministicKey(HDPath.M(), new byte[32], BigInteger.TEN,
+        DeterministicKey parent = new DeterministicKey(HDPath.partial(), new byte[32], BigInteger.TEN,
                 null);
         parent = parent.encrypt(KEY_CRYPTER, AES_KEY, null);
         assertTrue(parent.isEncrypted());
@@ -141,7 +141,7 @@ public class HDKeyDerivationTest {
 
     @Test
     public void testGenerate() {
-        DeterministicKey parent = new DeterministicKey(HDPath.m(), new byte[32], BigInteger.TEN,
+        DeterministicKey parent = new DeterministicKey(HDPath.partial(), new byte[32], BigInteger.TEN,
                 null);
         assertFalse(parent.isPubKeyOnly());
         assertFalse(parent.isEncrypted());
@@ -155,13 +155,13 @@ public class HDKeyDerivationTest {
                                                         .limit(1)
                                                         .collect(Collectors.toList());
         assertEquals(1, keys1.size());
-        assertEquals(HDPath.m(CHILD_NUMBER), keys1.get(0).getPath());
+        assertEquals(HDPath.m(CHILD_NUMBER), keys1.get(0).fullPath());
 
         List<DeterministicKey> keys2 = HDKeyDerivation.generate(parent, CHILD_NUMBER.num())
                                                         .limit(2)
                                                         .collect(Collectors.toList());
         assertEquals(2, keys2.size());
-        assertEquals(HDPath.parsePath("m/1"), keys2.get(0).getPath());
-        assertEquals(HDPath.parsePath("m/2"), keys2.get(1).getPath());
+        assertEquals(HDPath.parsePath("m/1"), keys2.get(0).fullPath());
+        assertEquals(HDPath.parsePath("m/2"), keys2.get(1).fullPath());
     }
 }

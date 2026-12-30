@@ -18,10 +18,13 @@ package org.bitcoinj.crypto;
 
 import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.base.internal.ByteUtils;
+import org.bitcoinj.crypto.internal.CryptoUtils;
+import org.bitcoinj.base.internal.Secp256k1Constants;
 import org.bouncycastle.math.ec.ECPoint;
 
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.function.Supplier;
@@ -63,7 +66,7 @@ public final class HDKeyDerivation {
         checkArgument(seed.length > 8, () ->
                 "seed is too short and could be brute forced");
         // Calculate I = HMAC-SHA512(key="Bitcoin seed", msg=S)
-        byte[] i = HDUtils.hmacSha512(HDUtils.createHmacSha512Digest("Bitcoin seed".getBytes()), seed);
+        byte[] i = CryptoUtils.hmacSha512("Bitcoin seed", StandardCharsets.US_ASCII, seed);
         // Split I into two 32-byte sequences, Il and Ir.
         // Use Il as master secret key, and Ir as master chain code.
         checkState(i.length == 64, () ->
@@ -86,11 +89,11 @@ public final class HDKeyDerivation {
         BigInteger priv = ByteUtils.bytesToBigInteger(privKeyBytes);
         assertNonZero(priv, "Generated master key is invalid.");
         assertLessThanN(priv, "Generated master key is invalid.");
-        return new DeterministicKey(HDPath.m(), chainCode, priv, null);
+        return new DeterministicKey(HDPath.partial(), chainCode, priv, null);
     }
 
     public static DeterministicKey createMasterPubKeyFromBytes(byte[] pubKeyBytes, byte[] chainCode) {
-        return new DeterministicKey(HDPath.M(), chainCode, new LazyECPoint(ECKey.CURVE.getCurve(), pubKeyBytes), null, null);
+        return new DeterministicKey(HDPath.partial(), chainCode, ECKey.decodeToBCPoint(pubKeyBytes), null, null);
     }
 
     /**
@@ -138,7 +141,7 @@ public final class HDKeyDerivation {
 
     /**
      * @throws HDDerivationException if private derivation is attempted for a public-only parent key, or
-     * if the resulting derived key is invalid (eg. private key == 0).
+     * if the resulting derived key is invalid (e.g. private key == 0).
      */
     public static DeterministicKey deriveChildKey(DeterministicKey parent, ChildNumber childNumber) throws HDDerivationException {
         if (!parent.hasPrivKey())
@@ -168,7 +171,7 @@ public final class HDKeyDerivation {
             data.put(parentPublicKey);
         }
         data.putInt(childNumber.i());
-        byte[] i = HDUtils.hmacSha512(parent.getChainCode(), data.array());
+        byte[] i = CryptoUtils.hmacSha512(parent.getChainCode(), data.array());
         checkState(i.length == 64, () ->
                 "" + i.length);
         byte[] il = Arrays.copyOfRange(i, 0, 32);
@@ -176,7 +179,7 @@ public final class HDKeyDerivation {
         BigInteger ilInt = ByteUtils.bytesToBigInteger(il);
         assertLessThanN(ilInt, "Illegal derived key: I_L >= n");
         final BigInteger priv = parent.getPrivKey();
-        BigInteger ki = priv.add(ilInt).mod(ECKey.CURVE.getN());
+        BigInteger ki = priv.add(ilInt).mod(Secp256k1Constants.N);
         assertNonZero(ki, "Illegal derived key: derived private key equals 0.");
         return new RawKeyBytes(ki.toByteArray(), chainCode);
     }
@@ -190,7 +193,7 @@ public final class HDKeyDerivation {
             PublicDeriveMode mode) throws HDDerivationException {
         RawKeyBytes rawKey = deriveChildKeyBytesFromPublic(parent, childNumber, PublicDeriveMode.NORMAL);
         return new DeterministicKey(parent.getPath().extend(childNumber), rawKey.chainCode,
-                new LazyECPoint(ECKey.CURVE.getCurve(), rawKey.keyBytes), null, parent);
+                ECKey.decodeToBCPoint(rawKey.keyBytes), null, parent);
     }
 
     public static RawKeyBytes deriveChildKeyBytesFromPublic(DeterministicKey parent, ChildNumber childNumber, PublicDeriveMode mode) throws HDDerivationException {
@@ -202,7 +205,7 @@ public final class HDKeyDerivation {
         ByteBuffer data = ByteBuffer.allocate(37);
         data.put(parentPublicKey);
         data.putInt(childNumber.i());
-        byte[] i = HDUtils.hmacSha512(parent.getChainCode(), data.array());
+        byte[] i = CryptoUtils.hmacSha512(parent.getChainCode(), data.array());
         checkState(i.length == 64, () ->
                 "" + i.length);
         byte[] il = Arrays.copyOfRange(i, 0, 32);
@@ -210,20 +213,20 @@ public final class HDKeyDerivation {
         BigInteger ilInt = ByteUtils.bytesToBigInteger(il);
         assertLessThanN(ilInt, "Illegal derived key: I_L >= n");
 
-        final BigInteger N = ECKey.CURVE.getN();
+        final BigInteger N = Secp256k1Constants.N;
         ECPoint Ki;
         switch (mode) {
             case NORMAL:
-                Ki = ECKey.publicPointFromPrivate(ilInt).add(parent.getPubKeyPoint());
+                Ki = ECKey.publicBCPointFromPrivate(ilInt).add(parent.getPubKeyPoint());
                 break;
             case WITH_INVERSION:
                 // This trick comes from Gregory Maxwell. Check the homomorphic properties of our curve hold. The
                 // below calculations should be redundant and give the same result as NORMAL but if the precalculated
                 // tables have taken a bit flip will yield a different answer. This mode is used when vending a key
                 // to perform a last-ditch sanity check trying to catch bad RAM.
-                Ki = ECKey.publicPointFromPrivate(ilInt.add(RAND_INT).mod(N));
+                Ki = ECKey.publicBCPointFromPrivate(ilInt.add(RAND_INT).mod(N));
                 BigInteger additiveInverse = RAND_INT.negate().mod(N);
-                Ki = Ki.add(ECKey.publicPointFromPrivate(additiveInverse));
+                Ki = Ki.add(ECKey.publicBCPointFromPrivate(additiveInverse));
                 Ki = Ki.add(parent.getPubKeyPoint());
                 break;
             default: throw new AssertionError();
@@ -239,12 +242,12 @@ public final class HDKeyDerivation {
     }
 
     private static void assertNonInfinity(ECPoint point, String errorMessage) {
-        if (point.equals(ECKey.CURVE.getCurve().getInfinity()))
+        if (point.equals(ECKey.ecDomainParameters().getCurve().getInfinity()))
             throw new HDDerivationException(errorMessage);
     }
 
     private static void assertLessThanN(BigInteger integer, String errorMessage) {
-        if (integer.compareTo(ECKey.CURVE.getN()) > 0)
+        if (integer.compareTo(Secp256k1Constants.N) > 0)
             throw new HDDerivationException(errorMessage);
     }
 

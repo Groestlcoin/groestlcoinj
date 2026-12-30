@@ -20,9 +20,8 @@ import org.bitcoinj.core.Transaction;
 import org.bitcoinj.core.Transaction.SigHash;
 import org.bitcoinj.core.VerificationException;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.math.BigInteger;
+import java.util.Arrays;
 
 import static org.bitcoinj.base.internal.Preconditions.checkArgument;
 
@@ -77,10 +76,10 @@ public class TransactionSignature extends ECKey.ECDSASignature {
     }
 
     /**
-     * Returns true if the given signature is has canonical encoding, and will thus be accepted as standard by
+     * Returns true if the given signature has canonical encoding, and will thus be accepted as standard by
      * Bitcoin Core. DER and the SIGHASH encoding allow for quite some flexibility in how the same structures
      * are encoded, and this can open up novel attacks in which a man in the middle takes a transaction and then
-     * changes its signature such that the transaction hash is different but it's still valid. This can confuse wallets
+     * changes its signature such that the transaction hash is different but still valid. This can confuse wallets
      * and generally violates people's mental model of how Bitcoin should work, thus, non-canonical signatures are now
      * not relayed by default.
      */
@@ -148,13 +147,10 @@ public class TransactionSignature extends ECKey.ECDSASignature {
      * components into a structure, and then we append a byte to the end for the sighash flags.
      */
     public byte[] encodeToBitcoin() {
-        try {
-            ByteArrayOutputStream bos = derByteStream();
-            bos.write(sighashFlags);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException(e);  // Cannot happen.
-        }
+        byte[] derSignature = encodeToDER();
+        byte[] bitcoinSignature = Arrays.copyOf(derSignature, derSignature.length + 1);
+        bitcoinSignature[bitcoinSignature.length - 1] = (byte) sighashFlags;
+        return bitcoinSignature;
     }
 
     @Override

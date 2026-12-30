@@ -18,17 +18,15 @@
 package org.bitcoinj.params;
 
 import org.bitcoinj.base.BitcoinNetwork;
+import org.bitcoinj.base.Difficulty;
 import org.bitcoinj.base.internal.TimeUtils;
-import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.core.Block;
-
-import org.bitcoinj.core.*;
-import org.bitcoinj.store.BlockStore;
-import org.bitcoinj.store.BlockStoreException;
+import org.bitcoinj.core.TestBlocks;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Network parameters used by the bitcoinj unit tests (and potentially your own). This lets you solve a block using
- * {@link Block#solve()} by setting difficulty to the easiest possible.
+ * {@link TestBlocks#solve(Block)} by setting difficulty to the easiest possible.
  */
 public class UnitTestParams extends BitcoinNetworkParams {
     public static final int UNITNET_MAJORITY_WINDOW = 8;
@@ -41,16 +39,13 @@ public class UnitTestParams extends BitcoinNetworkParams {
         super(BitcoinNetwork.TESTNET);
 
         targetTimespan = 200000000;  // 6 years. Just a very big number.
-        maxTarget = ByteUtils.decodeCompactBits(Block.EASIEST_DIFFICULTY_TARGET);
+        maxTarget = Difficulty.EASIEST_DIFFICULTY_TARGET;
         interval = 10;
         subsidyDecreaseBlockCount = 100;
 
         port = 17777;
         packetMagic = 0x0b110907;
         dumpedPrivateKeyHeader = 239;
-        addressHeader = 111;
-        p2shHeader = 196;
-        segwitAddressHrp = "tgrs";
         spendableCoinbaseDepth = 5;
         bip32HeaderP2PKHpub = 0x043587cf; // The 4 byte header that serializes in base58 to "tpub".
         bip32HeaderP2PKHpriv = 0x04358394; // The 4 byte header that serializes in base58 to "tprv"
@@ -65,7 +60,7 @@ public class UnitTestParams extends BitcoinNetworkParams {
         addrSeeds = null;
     }
 
-    private static UnitTestParams instance;
+    @Nullable private static UnitTestParams instance;
     public static synchronized UnitTestParams get() {
         if (instance == null) {
             instance = new UnitTestParams();
@@ -77,20 +72,11 @@ public class UnitTestParams extends BitcoinNetworkParams {
     public Block getGenesisBlock() {
         synchronized (this) {
             if (genesisBlock == null) {
-                genesisBlock = Block.createGenesis();
-                genesisBlock.setDifficultyTarget(Block.EASIEST_DIFFICULTY_TARGET);
+                genesisBlock = Block.createGenesis(TimeUtils.currentTime(), Difficulty.EASIEST_DIFFICULTY_TARGET);
                 genesisBlock.setVersion(3);
-                genesisBlock.setTime(TimeUtils.currentTime());
-                genesisBlock.solve();
+                TestBlocks.solve(genesisBlock);
             }
         }
         return genesisBlock;
-    }
-
-    @Override
-    public void checkDifficultyTransitions(final StoredBlock storedPrev, final Block nextBlock,
-                                           final BlockStore blockStore) throws VerificationException, BlockStoreException {
-
-        checkDifficultyTransitions_btc(storedPrev, nextBlock, blockStore);
     }
 }

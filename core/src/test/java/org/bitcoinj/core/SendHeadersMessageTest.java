@@ -16,8 +16,8 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.io.BaseEncoding;
-import org.bitcoinj.params.RegTestParams;
+import org.bitcoinj.base.BitcoinNetwork;
+import org.bitcoinj.base.internal.ByteUtils;
 import org.junit.Test;
 
 import java.nio.ByteBuffer;
@@ -25,22 +25,20 @@ import java.nio.ByteBuffer;
 import static org.junit.Assert.assertTrue;
 
 public class SendHeadersMessageTest {
-    private static final BaseEncoding HEX = BaseEncoding.base16().lowerCase();
-    private static final NetworkParameters REGTEST = RegTestParams.get();
 
     @Test
     public void decodeAndEncode() throws Exception {
-        byte[] message = HEX
-                .decode("00000000fabfb5da73656e64686561646572730000000000fdfb14d38fabfb5da70696e670000000000000000080000009a"
+        byte[] message = ByteUtils.parseHex(
+                "00000000fabfb5da73656e64686561646572730000000000fdfb14d3fabfb5da70696e670000000000000000080000009a"
                         + "65b9cc9840c9729e4502b200000000000000000000000000000d000000000000000000000000000000000000000000000000007ad82"
-                        + "872c28ac782102f5361746f7368693a302e31342e312fe41d000001fabfb5da76657261636b00000000000000000000fdfb14d38fabf"
+                        + "872c28ac782102f5361746f7368693a302e31342e312fe41d000001fabfb5da76657261636b00000000000000000000fdfb14d3fabf"
                         + "b5da616c65727400000000000000a80000001bf9aaea60010000000000000000000000ffffff7f00000000ffffff7ffeffff7f01fff"
                         + "fff7f00000000ffffff7f00ffffff7f002f555247454e543a20416c657274206b657920636f6d70726f6d697365642c207570677261"
                         + "6465207265717569726564004630440220653febd6410f470f6bae11cad19c48413becb1ac2c17f908fd0fd53bdc3abd5202206d0e9"
                         + "c96fe88d4a0f01ed9dedae2b6f9e00da94cad0fecaae66ecf689bf71b50000000000000000000000000000000000000000000000000");
 
         ByteBuffer buffer = ByteBuffer.wrap(message);
-        BitcoinSerializer serializer = new BitcoinSerializer(REGTEST);
+        BitcoinSerializer serializer = new BitcoinSerializer(BitcoinNetwork.REGTEST);
         assertTrue(serializer.deserialize(buffer) instanceof SendHeadersMessage);
     }
 }

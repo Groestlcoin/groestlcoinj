@@ -17,6 +17,7 @@
 
 package org.bitcoinj.core;
 
+import org.bitcoinj.base.Network;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.base.internal.ByteUtils;
 import com.hashengineering.crypto.Groestl;
@@ -42,7 +43,6 @@ import static org.bitcoinj.base.internal.Preconditions.check;
  *
  * <ul>
  * <li>The proper Class instance needs to be mapped to its message name in the names variable below</li>
- * <li>There needs to be a constructor matching: NetworkParameters params, byte[] payload</li>
  * <li>Message.bitcoinSerializeToStream() needs to be properly subclassed</li>
  * </ul>
  */
@@ -50,7 +50,7 @@ public class BitcoinSerializer extends MessageSerializer {
     private static final Logger log = LoggerFactory.getLogger(BitcoinSerializer.class);
     private static final int COMMAND_LEN = 12;
 
-    private final NetworkParameters params;
+    private final Network network;
     private final int packetMagic;
     private final int protocolVersion;
 
@@ -76,7 +76,6 @@ public class BitcoinSerializer extends MessageSerializer {
         names.put(FilteredBlock.class, "merkleblock");
         names.put(NotFoundMessage.class, "notfound");
         names.put(MemoryPoolMessage.class, "mempool");
-        names.put(RejectMessage.class, "reject");
         names.put(SendHeadersMessage.class, "sendheaders");
         names.put(FeeFilterMessage.class, "feefilter");
     }
@@ -84,28 +83,28 @@ public class BitcoinSerializer extends MessageSerializer {
     /**
      * Constructs a BitcoinSerializer with the given behavior.
      *
-     * @param params networkParams used to create Messages instances and determining packetMagic
+     * @param network used to determine packetMagic
      */
-    public BitcoinSerializer(NetworkParameters params) {
-        this(params, ProtocolVersion.CURRENT.intValue());
+    public BitcoinSerializer(Network network) {
+        this(network, ProtocolVersion.CURRENT.intValue());
     }
 
     /**
      * Constructs a BitcoinSerializer with the given behavior.
      *
-     * @param params          networkParams used to create Messages instances and determining packetMagic
+     * @param network used to determine packetMagic
      * @param protocolVersion the protocol version to use
      */
-    public BitcoinSerializer(NetworkParameters params, int protocolVersion) {
-        this.params = params;
-        this.packetMagic = params.getPacketMagic();
+    public BitcoinSerializer(Network network, int protocolVersion) {
+        this.network = network;
+        this.packetMagic = NetworkParameters.of(network).getPacketMagic();
         this.protocolVersion = protocolVersion;
     }
 
     @Override
     public BitcoinSerializer withProtocolVersion(int protocolVersion) {
         return protocolVersion == this.protocolVersion ?
-                this : new BitcoinSerializer(params, protocolVersion);
+                this : new BitcoinSerializer(network, protocolVersion);
     }
 
     @Override
@@ -114,7 +113,7 @@ public class BitcoinSerializer extends MessageSerializer {
     }
 
     /**
-     * Writes message to to the output stream.
+     * Writes message to the output stream.
      */
     @Override
     public void serialize(String name, byte[] message, OutputStream out) throws IOException {
@@ -139,7 +138,7 @@ public class BitcoinSerializer extends MessageSerializer {
     }
 
     /**
-     * Writes message to to the output stream.
+     * Writes message to the output stream.
      */
     @Override
     public void serialize(Message message, OutputStream out) throws IOException {
@@ -154,7 +153,7 @@ public class BitcoinSerializer extends MessageSerializer {
      * Reads a message from the given ByteBuffer and returns it.
      */
     @Override
-    public Message deserialize(ByteBuffer in) throws ProtocolException, IOException {
+    public Message deserialize(ByteBuffer in) throws ProtocolException {
         // A Bitcoin protocol message has the following format.
         //
         //   - 4 byte magic number: 0xfabfb5da for the testnet or
@@ -180,7 +179,7 @@ public class BitcoinSerializer extends MessageSerializer {
      * the payload. This method assumes you have already called seekPastMagicBytes()
      */
     @Override
-    public BitcoinPacketHeader deserializeHeader(ByteBuffer in) throws ProtocolException, IOException {
+    public BitcoinPacketHeader deserializeHeader(ByteBuffer in) throws ProtocolException {
         return new BitcoinPacketHeader(in);
     }
 
@@ -220,7 +219,7 @@ public class BitcoinSerializer extends MessageSerializer {
         // We use an if ladder rather than reflection because reflection is very slow on Android.
         if (command.equals("version")) {
             return VersionMessage.read(payload);
-        } else if (command.equals("inv")) { 
+        } else if (command.equals("inv")) {
             return makeInventoryMessage(payload);
         } else if (command.equals("block")) {
             return makeBlock(payload);
@@ -256,8 +255,6 @@ public class BitcoinSerializer extends MessageSerializer {
             return NotFoundMessage.read(payload);
         } else if (command.equals("mempool")) {
             return new MemoryPoolMessage();
-        } else if (command.equals("reject")) {
-            return RejectMessage.read(payload);
         } else if (command.equals("sendheaders")) {
             check(!payload.hasRemaining(), ProtocolException::new);
             return new SendHeadersMessage();
@@ -267,13 +264,6 @@ public class BitcoinSerializer extends MessageSerializer {
             check(!payload.hasRemaining(), ProtocolException::new);
             return new UnknownMessage(command);
         }
-    }
-
-    /**
-     * Get the network parameters for this serializer.
-     */
-    public NetworkParameters getParameters() {
-        return params;
     }
 
     /**

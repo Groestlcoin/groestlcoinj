@@ -18,6 +18,7 @@
 package org.bitcoinj.core;
 
 import org.bitcoinj.base.BitcoinNetwork;
+import org.bitcoinj.base.Coin;
 import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.base.internal.ByteUtils;
@@ -51,13 +52,13 @@ public class ParseByteCacheTest {
             "085b1d8af75184f0bc01fad58d1266e9b63b50881990e4b40d6aee3629000000008b483045022100f3581e1972ae8ac7c7367a7a253bc1135223adb9a468bb3a");
 
     private BlockStore blockStore;
-    
+
     private byte[] b1Bytes;
     private byte[] b1BytesWithHeader;
-    
+
     private byte[] tx1Bytes;
     private byte[] tx1BytesWithHeader;
-    
+
     private byte[] tx2Bytes;
     private byte[] tx2BytesWithHeader;
 
@@ -67,50 +68,50 @@ public class ParseByteCacheTest {
     private void resetBlockStore() {
         blockStore = new MemoryBlockStore(TESTNET.getGenesisBlock());
     }
-    
+
     @Before
     public void setUp() throws Exception {
         TimeUtils.setMockClock(); // Use mock clock
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         Wallet wallet = Wallet.createDeterministic(BitcoinNetwork.TESTNET, ScriptType.P2PKH);
         wallet.freshReceiveKey();
 
         resetBlockStore();
-        
+
         Transaction tx1 = createFakeTx(TESTNET.network(),
                 valueOf(2, 0),
                 wallet.currentReceiveKey().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET));
-        
+
         // add a second input so can test granularity of byte cache.
         Transaction prevTx = new Transaction();
         TransactionOutput prevOut = new TransactionOutput(prevTx, COIN, wallet.currentReceiveKey().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET));
         prevTx.addOutput(prevOut);
         // Connect it.
         tx1.addInput(prevOut);
-        
+
         Transaction tx2 = createFakeTx(TESTNET.network(), COIN,
-                new ECKey().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET));
+                ECKey.random().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET));
 
         Block b1 = createFakeBlock(blockStore, BLOCK_HEIGHT_GENESIS, tx1, tx2).block;
 
         MessageSerializer serializer = TESTNET.getDefaultSerializer();
-        
+
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         serializer.serialize(tx1, bos);
         tx1BytesWithHeader = bos.toByteArray();
         tx1Bytes = tx1.serialize();
-        
+
         bos.reset();
         serializer.serialize(tx2, bos);
         tx2BytesWithHeader = bos.toByteArray();
         tx2Bytes = tx2.serialize();
-        
+
         bos.reset();
         serializer.serialize(b1, bos);
         b1BytesWithHeader = bos.toByteArray();
         b1Bytes = b1.serialize();
     }
-    
+
     @Test
     public void validateSetup() {
         byte[] b1 = {1, 1, 1, 2, 3, 4, 5, 6, 7};
@@ -124,7 +125,7 @@ public class ParseByteCacheTest {
         assertTrue(arrayContains(b1BytesWithHeader, tx2Bytes));
         assertFalse(arrayContains(tx1BytesWithHeader, b1Bytes));
     }
-    
+
     @Test
     public void testTransactions() throws Exception {
         testTransaction(MAINNET, txMessage, false);
@@ -142,18 +143,18 @@ public class ParseByteCacheTest {
         // message structure.
         MessageSerializer serializerRef = TESTNET.getSerializer();
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        
+
         BitcoinSerializer serializer = TESTNET.getSerializer();
         Block b1;
         Block bRef;
         b1 = (Block) serializer.deserialize(ByteBuffer.wrap(blockBytes));
         bRef = (Block) serializerRef.deserialize(ByteBuffer.wrap(blockBytes));
-        
+
         // verify our reference BitcoinSerializer produces matching byte array.
         bos.reset();
         serializerRef.serialize(bRef, bos);
         assertArrayEquals(bos.toByteArray(), blockBytes);
-        
+
         // check retain status survive both before and after a serialization
         // "retained mode" was removed from Message, so maybe this test doesn't make much sense any more
         serDeser(serializer, b1, blockBytes, null, null);
@@ -162,40 +163,38 @@ public class ParseByteCacheTest {
         bos.reset();
         serializerRef.serialize(bRef, bos);
         serDeser(serializer, b1, bos.toByteArray(), null, null);
-        
+
         // retrieve a value from a child
-        b1.getTransactions();
-        if (b1.getTransactions().size() > 0) {
-            Transaction tx1 = b1.getTransactions().get(0);
+        if (b1.hasTransactions()) {
+            Transaction tx1 = b1.transaction(0);
 
             // does it still match ref block?
             serDeser(serializer, b1, bos.toByteArray(), null, null);
         }
-        
+
         // refresh block
         b1 = (Block) serializer.deserialize(ByteBuffer.wrap(blockBytes));
         bRef = (Block) serializerRef.deserialize(ByteBuffer.wrap(blockBytes));
-        
+
         // retrieve a value from header
-        b1.getDifficultyTarget();
-        
+        b1.difficultyTarget();
+
         // does it still match ref block?
         serDeser(serializer, b1, bos.toByteArray(), null, null);
-        
+
         // refresh block
         b1 = (Block) serializer.deserialize(ByteBuffer.wrap(blockBytes));
         bRef = (Block) serializerRef.deserialize(ByteBuffer.wrap(blockBytes));
-        
-        // retrieve a value from a child and header
-        b1.getDifficultyTarget();
 
-        b1.getTransactions();
-        if (b1.getTransactions().size() > 0) {
-            Transaction tx1 = b1.getTransactions().get(0);
+        // retrieve a value from a child and header
+        b1.difficultyTarget();
+
+        if (b1.hasTransactions()) {
+            Transaction tx1 = b1.transaction(0);
         }
         // does it still match ref block?
         serDeser(serializer, b1, bos.toByteArray(), null, null);
-        
+
         // refresh block
         b1 = (Block) serializer.deserialize(ByteBuffer.wrap(blockBytes));
         bRef = (Block) serializerRef.deserialize(ByteBuffer.wrap(blockBytes));
@@ -207,16 +206,15 @@ public class ParseByteCacheTest {
         bos.reset();
         serializerRef.serialize(bRef, bos);
         serDeser(serializer, b1, bos.toByteArray(), null, null);
-        
+
         // refresh block
         b1 = (Block) serializer.deserialize(ByteBuffer.wrap(blockBytes));
         bRef = (Block) serializerRef.deserialize(ByteBuffer.wrap(blockBytes));
-        
+
         // retrieve a value from a child of a child
-        b1.getTransactions();
-        if (b1.getTransactions().size() > 0) {
-            Transaction tx1 = b1.getTransactions().get(0);
-            
+        if (b1.hasTransactions()) {
+            Transaction tx1 = b1.transaction(0);
+
             TransactionInput tin = tx1.getInput(0);
 
             // does it still match ref tx?
@@ -224,53 +222,51 @@ public class ParseByteCacheTest {
             serializerRef.serialize(bRef, bos);
             serDeser(serializer, b1, bos.toByteArray(), null, null);
         }
-        
+
         // refresh block
         b1 = (Block) serializer.deserialize(ByteBuffer.wrap(blockBytes));
         bRef = (Block) serializerRef.deserialize(ByteBuffer.wrap(blockBytes));
-        
+
         // add an input
-        b1.getTransactions();
-        if (b1.getTransactions().size() > 0) {
-            Transaction tx1 = b1.getTransactions().get(0);
-            
+        if (b1.hasTransactions()) {
+            Transaction tx1 = b1.transaction(0);
+
             if (tx1.getInputs().size() > 0) {
                 tx1.addInput(tx1.getInput(0));
                 // replicate on reference tx
-                bRef.getTransactions().get(0).addInput(bRef.getTransactions().get(0).getInput(0));
-                
+                bRef.transaction(0).addInput(bRef.transaction(0).getInput(0));
+
                 bos.reset();
                 serializerRef.serialize(bRef, bos);
                 byte[] source = bos.toByteArray();
                 // confirm we still match the reference tx.
                 serDeser(serializer, b1, source, null, null);
             }
-            
+
             // does it still match ref tx?
             bos.reset();
             serializerRef.serialize(bRef, bos);
             serDeser(serializer, b1, bos.toByteArray(), null, null);
         }
-        
+
         // refresh block
         b1 = (Block) serializer.deserialize(ByteBuffer.wrap(blockBytes));
         Block b2 = (Block) serializer.deserialize(ByteBuffer.wrap(blockBytes));
         bRef = (Block) serializerRef.deserialize(ByteBuffer.wrap(blockBytes));
         Block bRef2 = (Block) serializerRef.deserialize(ByteBuffer.wrap(blockBytes));
-        
+
         // reparent an input
-        b1.getTransactions();
-        if (b1.getTransactions().size() > 0) {
-            Transaction tx1 = b1.getTransactions().get(0);
-            Transaction tx2 = b2.getTransactions().get(0);
-            
+        if (b1.hasTransactions()) {
+            Transaction tx1 = b1.transaction(0);
+            Transaction tx2 = b2.transaction(0);
+
             if (tx1.getInputs().size() > 0) {
                 TransactionInput fromTx1 = tx1.getInput(0);
                 tx2.addInput(fromTx1);
-                
+
                 // replicate on reference tx
-                TransactionInput fromTxRef = bRef.getTransactions().get(0).getInput(0);
-                bRef2.getTransactions().get(0).addInput(fromTxRef);
+                TransactionInput fromTxRef = bRef.transaction(0).getInput(0);
+                bRef2.transaction(0).addInput(fromTxRef);
 
                 bos.reset();
                 serializerRef.serialize(bRef2, bos);
@@ -278,7 +274,7 @@ public class ParseByteCacheTest {
                 // confirm altered block matches altered ref block.
                 serDeser(serializer, b2, source, null, null);
             }
-            
+
             // does unaltered block still match ref block?
             bos.reset();
             serializerRef.serialize(bRef, bos);
@@ -291,7 +287,7 @@ public class ParseByteCacheTest {
             serDeser(serializer, b1, bos.toByteArray(), null, null);
         }
     }
-    
+
     public void testTransaction(NetworkParameters params, byte[] txBytes, boolean isChild) throws Exception {
 
         // reference serializer to produce comparison serialization output after changes to
@@ -318,7 +314,7 @@ public class ParseByteCacheTest {
         bos.reset();
         serializerRef.serialize(tRef, bos);
         serDeser(serializer, t1, bos.toByteArray(), null, null);
-        
+
         // retrieve a value from a child
         t1.getInputs();
         if (t1.getInputs().size() > 0) {
@@ -327,11 +323,11 @@ public class ParseByteCacheTest {
             // does it still match ref tx?
             serDeser(serializer, t1, bos.toByteArray(), null, null);
         }
-        
+
         // refresh tx
         t1 = (Transaction) serializer.deserialize(ByteBuffer.wrap(txBytes));
         tRef = (Transaction) serializerRef.deserialize(ByteBuffer.wrap(txBytes));
-        
+
         // add an input
         if (t1.getInputs().size() > 0) {
 
@@ -347,12 +343,12 @@ public class ParseByteCacheTest {
             serDeser(serializer, t1, source, null, null);
         }
     }
-    
+
     private void serDeser(MessageSerializer serializer, Message message, byte[] sourceBytes, byte[] containedBytes, byte[] containingBytes) throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         serializer.serialize(message, bos);
         byte[] b1 = bos.toByteArray();
-        
+
         Message m2 = serializer.deserialize(ByteBuffer.wrap(b1));
 
         assertEquals(message, m2);
@@ -364,7 +360,7 @@ public class ParseByteCacheTest {
 
         if (sourceBytes != null) {
             assertTrue(arrayContains(sourceBytes, b1));
-            
+
             assertTrue(arrayContains(sourceBytes, b2));
         }
 

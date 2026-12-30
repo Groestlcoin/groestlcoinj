@@ -30,7 +30,7 @@ import org.bitcoinj.script.ScriptChunk;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -102,14 +102,13 @@ public class DefaultRiskAnalysis implements RiskAnalysis {
         // If the transaction has a lock time specified in blocks, we consider that if the tx would become final in the
         // next block it is not risky (as it would confirm normally).
         final int adjustedHeight = height + 1;
-        final long timeSecs = time.get().getEpochSecond();
 
-        if (!tx.isFinal(adjustedHeight, timeSecs)) {
+        if (!tx.isFinal(adjustedHeight, time.get())) {
             nonFinal = tx;
             return Result.NON_FINAL;
         }
         for (Transaction dep : dependencies) {
-            if (!dep.isFinal(adjustedHeight, timeSecs)) {
+            if (!dep.isFinal(adjustedHeight, time.get())) {
                 nonFinal = dep;
                 return Result.NON_FINAL;
             }
@@ -183,18 +182,18 @@ public class DefaultRiskAnalysis implements RiskAnalysis {
     /** Checks if the given input passes some of the AreInputsStandard checks. Not complete. */
     public static RuleViolation isInputStandard(TransactionInput input) {
         for (ScriptChunk chunk : input.getScriptSig().chunks()) {
-            if (chunk.data != null && !chunk.isShortestPossiblePushData())
+            if (chunk.pushData() != null && !chunk.isShortestPossiblePushData())
                 return RuleViolation.SHORTEST_POSSIBLE_PUSHDATA;
             if (chunk.isPushData()) {
                 ECDSASignature signature;
                 try {
-                    signature = ECKey.ECDSASignature.decodeFromDER(chunk.data);
+                    signature = ECKey.ECDSASignature.decodeFromDER(chunk.pushData());
                 } catch (SignatureDecodeException x) {
                     // Doesn't look like a signature.
                     signature = null;
                 }
                 if (signature != null) {
-                    if (!TransactionSignature.isEncodingCanonical(chunk.data))
+                    if (!TransactionSignature.isEncodingCanonical(chunk.pushData()))
                         return RuleViolation.SIGNATURE_CANONICAL_ENCODING;
                     if (!signature.isCanonical())
                         return RuleViolation.SIGNATURE_CANONICAL_ENCODING;

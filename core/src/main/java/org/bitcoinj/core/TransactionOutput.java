@@ -31,11 +31,10 @@ import org.bitcoinj.script.ScriptBuilder;
 import org.bitcoinj.script.ScriptException;
 import org.bitcoinj.script.ScriptOpCodes;
 import org.bitcoinj.script.ScriptPattern;
-import org.bitcoinj.wallet.Wallet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
@@ -58,11 +57,11 @@ public class TransactionOutput {
     @Nullable protected Transaction parent;
 
     // The output's value is kept as a native type in order to save class instances.
-    private long value;
+    private final long value;
 
     // A transaction output has a script used for authenticating that the redeemer is allowed to spend
     // this output.
-    private byte[] scriptBytes;
+    private final byte[] scriptBytes;
 
     // The script bytes are parsed and turned into a Script on demand.
     private Script scriptPubKey;
@@ -146,13 +145,7 @@ public class TransactionOutput {
      * @return byte array containing the transaction output
      */
     public byte[] serialize() {
-        return write(ByteBuffer.allocate(getMessageSize())).array();
-    }
-
-    /** @deprecated use {@link #serialize()} */
-    @Deprecated
-    public byte[] bitcoinSerialize() {
-        return serialize();
+        return write(ByteBuffer.allocate(messageSize())).array();
     }
 
     /**
@@ -161,10 +154,9 @@ public class TransactionOutput {
      *
      * @return size of the serialized message in bytes
      */
-    public int getMessageSize() {
-        int size = Coin.BYTES; // value
-        size += VarInt.sizeOf(scriptBytes.length) + scriptBytes.length;
-        return size;
+    public int messageSize() {
+        return Coin.BYTES + // value
+                Buffers.lengthPrefixedBytesSize(scriptBytes);
     }
 
     /**
@@ -176,14 +168,14 @@ public class TransactionOutput {
     }
 
     /**
-     * Sets the value of this output.
+     * Returns a clone of this output, with given value. The typical use case is fee calculation.
+     *
+     * @param value value for the clone
+     * @return clone of output, with given value
      */
-    public void setValue(Coin value) {
+    public TransactionOutput withValue(Coin value) {
         Objects.requireNonNull(value);
-        // Negative values obviously make no sense, except for -1 which is used as a sentinel value when calculating
-        // SIGHASH_SINGLE signatures, so unfortunately we have to allow that here.
-        checkArgument(value.signum() >= 0 || value.equals(Coin.NEGATIVE_SATOSHI), () -> "value out of range: " + value);
-        this.value = value.value;
+        return new TransactionOutput(this.parent, value, this.scriptBytes);
     }
 
     /**
@@ -200,13 +192,13 @@ public class TransactionOutput {
     }
 
     /**
-     * Will this transaction be relayable and mined by default miners?
+     * Will this transaction be considered dust and not be relayable and mined by default miners?
+     * @return true if this output is dust
      */
     public boolean isDust() {
         // Transactions that are OP_RETURN can't be dust regardless of their value.
-        if (ScriptPattern.isOpReturn(getScriptPubKey()))
-            return false;
-        return getValue().isLessThan(getMinNonDustValue());
+        // If output is not OP_RETURN and value is below getMinNonDustValue() it is dust.
+        return !ScriptPattern.isOpReturn(getScriptPubKey()) && getValue().isLessThan(getMinNonDustValue());
     }
 
     /**
@@ -233,7 +225,7 @@ public class TransactionOutput {
         // so dust is a spendable txout less than
         // 98*dustRelayFee/1000 (in satoshis).
         // 294 satoshis at the default rate of 3000 sat/kB.
-        long size = this.serialize().length;
+        long size = this.messageSize();
         final Script script = getScriptPubKey();
         if (ScriptPattern.isP2PKH(script) || ScriptPattern.isP2PK(script) || ScriptPattern.isP2SH(script) || ScriptPattern.isSentToMultisig(script))
             size += 32 + 4 + 1 + 107 + 4; // 148
@@ -249,7 +241,7 @@ public class TransactionOutput {
      * and mined by default miners.
      */
     public Coin getMinNonDustValue() {
-        return getMinNonDustValue(Transaction.REFERENCE_DEFAULT_MIN_TX_FEE.multiply(3));
+        return getMinNonDustValue(Transaction.DUST_RELAY_TX_FEE_RATE);
     }
 
     /**
@@ -281,7 +273,7 @@ public class TransactionOutput {
 
     /**
      * Returns whether {@link TransactionOutput#markAsSpent(TransactionInput)} has been called on this class. A
-     * {@link Wallet} will mark a transaction output as spent once it sees a transaction input that is connected to it.
+     * {@link org.bitcoinj.wallet.Wallet} will mark a transaction output as spent once it sees a transaction input that is connected to it.
      * Note that this flag can be false when an output has in fact been spent according to the rest of the network if
      * the spending transaction wasn't downloaded yet, and it can be marked as spent when in reality the rest of the
      * network believes it to be unspent if the signature or script connecting to it was not actually valid.
@@ -295,54 +287,34 @@ public class TransactionOutput {
      * @return the scriptBytes
     */
     public byte[] getScriptBytes() {
-        return scriptBytes;
+        return Arrays.copyOf(scriptBytes, scriptBytes.length);
     }
 
     /**
      * Returns true if this output is to a key in the wallet or to an address/script we are watching.
+     * @deprecated Use {@link TransactionBag#isMineOrWatched(TransactionOutput)}
      */
+    @Deprecated
     public boolean isMineOrWatched(TransactionBag transactionBag) {
-        return isMine(transactionBag) || isWatched(transactionBag);
+        return transactionBag.isMineOrWatched(this);
     }
 
     /**
      * Returns true if this output is to a key, or an address we have the keys for, in the wallet.
+     * @deprecated Use {@link TransactionBag#isWatched(TransactionOutput)}
      */
+    @Deprecated
     public boolean isWatched(TransactionBag transactionBag) {
-        try {
-            Script script = getScriptPubKey();
-            return transactionBag.isWatchedScript(script);
-        } catch (ScriptException e) {
-            // Just means we didn't understand the output of this transaction: ignore it.
-            log.debug("Could not parse tx output script: {}", e.toString());
-            return false;
-        }
+        return transactionBag.isWatched(this);
     }
 
     /**
      * Returns true if this output is to a key, or an address we have the keys for, in the wallet.
+     * @deprecated Use {@link TransactionBag#isMine(TransactionOutput)}
      */
+    @Deprecated
     public boolean isMine(TransactionBag transactionBag) {
-        try {
-            Script script = getScriptPubKey();
-            if (ScriptPattern.isP2PK(script))
-                return transactionBag.isPubKeyMine(ScriptPattern.extractKeyFromP2PK(script));
-            else if (ScriptPattern.isP2SH(script))
-                return transactionBag.isPayToScriptHashMine(ScriptPattern.extractHashFromP2SH(script));
-            else if (ScriptPattern.isP2PKH(script))
-                return transactionBag.isPubKeyHashMine(ScriptPattern.extractHashFromP2PKH(script),
-                        ScriptType.P2PKH);
-            else if (ScriptPattern.isP2WPKH(script))
-                return transactionBag.isPubKeyHashMine(ScriptPattern.extractHashFromP2WH(script),
-                        ScriptType.P2WPKH);
-            else
-                return false;
-        } catch (ScriptException e) {
-            // Just means we didn't understand the output of this transaction: ignore it.
-            log.debug("Could not parse tx {} output script: {}",
-                    parent != null ? ((Transaction) parent).getTxId() : "(no parent)", e.toString());
-            return false;
-        }
+        return transactionBag.isMine(this);
     }
 
     /**
@@ -429,7 +401,7 @@ public class TransactionOutput {
      * Requires that this output is not detached.
      */
     public TransactionOutPoint getOutPointFor() {
-        return new TransactionOutPoint(getIndex(), getParentTransaction());
+        return TransactionOutPoint.from(getParentTransaction(), getIndex());
     }
 
     /** Returns a copy of the output detached from its containing transaction, if need be. */
@@ -457,6 +429,6 @@ public class TransactionOutput {
     boolean isOpReturn()
     {
         Script script = getScriptPubKey();
-        return script.hasOpCode(ScriptOpCodes.OP_RETURN);
+        return ScriptPattern.isOpReturn(script);
     }
 }

@@ -16,9 +16,6 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.hash.HashCode;
-import com.google.common.hash.Hasher;
-import com.google.common.hash.Hashing;
 import com.google.common.io.BaseEncoding;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.base.internal.TimeUtils;
@@ -29,7 +26,7 @@ import org.bitcoinj.store.SPVBlockStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.DataInputStream;
@@ -45,6 +42,7 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
@@ -66,19 +64,19 @@ import static org.bitcoinj.base.internal.Preconditions.checkState;
  * different concept of checkpoints that are used to hard-code the validity of blocks that violate BIP30 (duplicate
  * coinbase transactions). Those "checkpoints" can be found in NetworkParameters.</p>
  *
- * <p>The file format consists of the string "CHECKPOINTS 1", followed by a uint32 containing the number of signatures
- * to read. The value may not be larger than 256 (so it could have been a byte but isn't for historical reasons).
- * If the number of signatures is larger than zero, each 65 byte ECDSA secp256k1 signature then follows. The signatures
- * sign the hash of all bytes that follow the last signature.</p>
+ * <p>Checkpoints are read from a text file, one value per line.
+ * The first line contains the magic string "TXT CHECKPOINTS 1". The next line contains the number of signatures
+ * to read. Currently, this is always zero because the feature hasn't been implemented. In future, the value may be
+ * larger than zero, but not larger than {@link #MAX_SIGNATURES}.
+ * If the number of signatures is larger than zero, each 65 byte ECDSA secp256k1 signature then follows. Currently,
+ * these signatures are read but ignored. In future, they sign the hash of all bytes that follow the last signature.</p>
  *
- * <p>After the signatures come an int32 containing the number of checkpoints in the file. Then each checkpoint follows
- * one after the other. A checkpoint is 12 bytes for the total work done field, 4 bytes for the height, 80 bytes
- * for the block header and then 1 zero byte at the end (i.e. number of transactions in the block: always zero).</p>
+ * <p>After the signatures come the number of checkpoints in the file. Then each checkpoint follows one per line in
+ * compact format (as written by {@link StoredBlock#serializeCompactV2(ByteBuffer)}) as a base64-encoded blob.</p>
  */
 public class CheckpointManager {
     private static final Logger log = LoggerFactory.getLogger(CheckpointManager.class);
 
-    private static final String BINARY_MAGIC = "CHECKPOINTS 1";
     private static final String TEXTUAL_MAGIC = "TXT CHECKPOINTS 1";
     private static final int MAX_SIGNATURES = 256;
 
@@ -88,6 +86,10 @@ public class CheckpointManager {
     protected final NetworkParameters params;
     protected final Sha256Hash dataHash;
 
+    /**
+     * @deprecated Use {@link java.util.Base64} or a 3rd-party Base64 implementation.
+     */
+    @Deprecated
     public static final BaseEncoding BASE64 = BaseEncoding.base64().omitPadding();
 
     /** Loads the default checkpoints bundled with bitcoinj */
@@ -105,9 +107,7 @@ public class CheckpointManager {
         inputStream.mark(1);
         int first = inputStream.read();
         inputStream.reset();
-        if (first == BINARY_MAGIC.charAt(0))
-            dataHash = readBinary(inputStream);
-        else if (first == TEXTUAL_MAGIC.charAt(0))
+        if (first == TEXTUAL_MAGIC.charAt(0))
             dataHash = readTextual(inputStream);
         else
             throw new IOException("Unsupported format.");
@@ -118,78 +118,40 @@ public class CheckpointManager {
         return CheckpointManager.class.getResourceAsStream("/" + params.getId() + ".checkpoints.txt");
     }
 
-    private Sha256Hash readBinary(InputStream inputStream) throws IOException {
-        DataInputStream dis = null;
-        try {
-            MessageDigest digest = Sha256Hash.newDigest();
-            DigestInputStream digestInputStream = new DigestInputStream(inputStream, digest);
-            dis = new DataInputStream(digestInputStream);
-            digestInputStream.on(false);
-            byte[] header = new byte[BINARY_MAGIC.length()];
-            dis.readFully(header);
-            if (!Arrays.equals(header, BINARY_MAGIC.getBytes(StandardCharsets.US_ASCII)))
-                throw new IOException("Header bytes did not match expected version");
-            int numSignatures = dis.readInt();
-            checkState(numSignatures >= 0 && numSignatures < MAX_SIGNATURES, () ->
-                    "numSignatures out of range: " + numSignatures);
-            for (int i = 0; i < numSignatures; i++) {
-                byte[] sig = new byte[65];
-                dis.readFully(sig);
-                // TODO: Do something with the signature here.
-            }
-            digestInputStream.on(true);
-            int numCheckpoints = dis.readInt();
-            checkState(numCheckpoints > 0);
-            final int size = StoredBlock.COMPACT_SERIALIZED_SIZE;
-            ByteBuffer buffer = ByteBuffer.allocate(size);
-            for (int i = 0; i < numCheckpoints; i++) {
-                if (dis.read(buffer.array(), 0, size) < size)
-                    throw new IOException("Incomplete read whilst loading checkpoints.");
-                StoredBlock block = StoredBlock.deserializeCompact(buffer);
-                ((Buffer) buffer).position(0);
-                checkpoints.put(block.getHeader().time(), block);
-            }
-            Sha256Hash dataHash = Sha256Hash.wrap(digest.digest());
-            log.info("Read {} checkpoints up to time {}, hash is {}", checkpoints.size(),
-                    TimeUtils.dateTimeFormat(checkpoints.lastEntry().getKey()), dataHash);
-            return dataHash;
-        } catch (ProtocolException e) {
-            throw new IOException(e);
-        } finally {
-            if (dis != null) dis.close();
-            inputStream.close();
-        }
-    }
-
     private Sha256Hash readTextual(InputStream inputStream) throws IOException {
-        Hasher hasher = Hashing.sha256().newHasher();
+        MessageDigest digest = Sha256Hash.newDigest();
         try (BufferedReader reader =
                      new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.US_ASCII))) {
             String magic = reader.readLine();
             if (!TEXTUAL_MAGIC.equals(magic))
                 throw new IOException("unexpected magic: " + magic);
             int numSigs = Integer.parseInt(reader.readLine());
+            if (numSigs < 0 || numSigs > MAX_SIGNATURES)
+                throw new IOException("invalid number of signatures: " + numSigs);
             for (int i = 0; i < numSigs; i++)
                 reader.readLine(); // Skip sigs for now.
             int numCheckpoints = Integer.parseInt(reader.readLine());
             checkState(numCheckpoints > 0);
+
             // Hash numCheckpoints in a way compatible to the binary format.
-            hasher.putBytes(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(numCheckpoints).array());
-            final int size = StoredBlock.COMPACT_SERIALIZED_SIZE;
-            ByteBuffer buffer = ByteBuffer.allocate(size);
+            digest.update(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(numCheckpoints).array());
             for (int i = 0; i < numCheckpoints; i++) {
-                byte[] bytes = BASE64.decode(reader.readLine());
-                hasher.putBytes(bytes);
-                ((Buffer) buffer).position(0);
-                buffer.put(bytes);
-                ((Buffer) buffer).position(0);
-                StoredBlock block = StoredBlock.deserializeCompact(buffer);
+                byte[] bytes = Base64.getDecoder().decode(reader.readLine());
+                digest.update(bytes);
+                ByteBuffer buffer = ByteBuffer.wrap(bytes);
+                StoredBlock block;
+                if (bytes.length == StoredBlock.COMPACT_SERIALIZED_SIZE)
+                    block = StoredBlock.deserializeCompact(buffer);
+                else if (bytes.length == StoredBlock.COMPACT_SERIALIZED_SIZE_V2)
+                    block = StoredBlock.deserializeCompactV2(buffer);
+                else
+                    throw new IllegalStateException("unexpected length of checkpoint: " + bytes.length);
                 checkpoints.put(block.getHeader().time(), block);
             }
-            HashCode hash = hasher.hash();
+            Sha256Hash hash = Sha256Hash.wrap(digest.digest());
             log.info("Read {} checkpoints up to time {}, hash is {}", checkpoints.size(),
                     TimeUtils.dateTimeFormat(checkpoints.lastEntry().getKey()), hash);
-            return Sha256Hash.wrap(hash.asBytes());
+            return hash;
         }
     }
 
@@ -203,17 +165,11 @@ public class CheckpointManager {
             // This is thread safe because the map never changes after creation.
             Map.Entry<Instant, StoredBlock> entry = checkpoints.floorEntry(time);
             if (entry != null) return entry.getValue();
-            Block genesis = params.getGenesisBlock().cloneAsHeader();
+            Block genesis = params.getGenesisBlock().asHeader();
             return new StoredBlock(genesis, genesis.getWork(), 0);
         } catch (VerificationException e) {
             throw new RuntimeException(e);  // Cannot happen.
         }
-    }
-
-    /** @deprecated use {@link #getCheckpointBefore(Instant)} */
-    @Deprecated
-    public StoredBlock getCheckpointBefore(long timeSecs) {
-         return getCheckpointBefore(Instant.ofEpochSecond(timeSecs));
     }
 
     /** Returns the number of checkpoints that were loaded. */
@@ -250,12 +206,5 @@ public class CheckpointManager {
         StoredBlock checkpoint = manager.getCheckpointBefore(time);
         store.put(checkpoint);
         store.setChainHead(checkpoint);
-    }
-
-    /** @deprecated use {@link #checkpoint(NetworkParameters, InputStream, BlockStore, Instant)} */
-    @Deprecated
-    public static void checkpoint(NetworkParameters params, InputStream checkpoints, BlockStore store, long timeSecs)
-            throws IOException, BlockStoreException {
-        checkpoint(params, checkpoints, store, Instant.ofEpochSecond(timeSecs));
     }
 }

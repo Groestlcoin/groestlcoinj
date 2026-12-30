@@ -17,18 +17,14 @@
 
 package org.bitcoinj.core;
 
-import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.crypto.ECKey;
-import org.bitcoinj.script.Script;
-import org.bitcoinj.script.ScriptError;
 import org.bitcoinj.script.ScriptException;
-import org.bitcoinj.script.ScriptPattern;
 import org.bitcoinj.wallet.KeyBag;
 import org.bitcoinj.wallet.RedeemData;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
@@ -47,18 +43,22 @@ public class TransactionOutPoint {
 
     /** Special outpoint that normally marks a coinbase input. It's also used as a test dummy. */
     public static final TransactionOutPoint UNCONNECTED =
-            new TransactionOutPoint(ByteUtils.MAX_UNSIGNED_INTEGER, Sha256Hash.ZERO_HASH);
+            TransactionOutPoint.of(Sha256Hash.ZERO_HASH, ByteUtils.MAX_UNSIGNED_INTEGER);
 
     /** Hash of the transaction to which we refer. */
     private final Sha256Hash hash;
     /** Which output of that transaction we are talking about. */
     private final long index;
 
+    // `fromTx` and `connectedOutput` can both be `null`, but they can't both be non-`null`.
+
     // This is not part of bitcoin serialization. It points to the connected transaction.
-    final Transaction fromTx;
+    @Nullable
+    private final Transaction fromTx;
 
     // The connected output.
-    final TransactionOutput connectedOutput;
+    @Nullable
+    private final TransactionOutput connectedOutput;
 
     /**
      * Deserialize this transaction outpoint from a given payload.
@@ -70,19 +70,61 @@ public class TransactionOutPoint {
     public static TransactionOutPoint read(ByteBuffer payload) throws BufferUnderflowException, ProtocolException {
         Sha256Hash hash = Sha256Hash.read(payload);
         long index = ByteUtils.readUint32(payload);
-        return new TransactionOutPoint(index, hash);
+        return TransactionOutPoint.of(hash, index);
     }
 
+    /** @deprecated use {@link TransactionOutPoint#from(Transaction, long)} */
+    @Deprecated
     public TransactionOutPoint(long index, Transaction fromTx) {
         this(fromTx.getTxId(), index, fromTx, null);
     }
 
+    /**
+     * @deprecated use {@link TransactionOutPoint#of(Sha256Hash, long)}
+     */
+    @Deprecated
     public TransactionOutPoint(long index, Sha256Hash hash) {
         this(hash, index, null, null);
     }
 
+    private TransactionOutPoint(Sha256Hash hash, long index) {
+        this(hash, index, null, null);
+    }
+
+    /** @deprecated use {@link TransactionOutPoint#from(TransactionOutput)} */
+    @Deprecated
     public TransactionOutPoint(TransactionOutput connectedOutput) {
         this(connectedOutput.getParentTransactionHash(), connectedOutput.getIndex(), null, connectedOutput);
+    }
+
+    /**
+     * Create a simple {@code TransactionOutPoint} with only {@code txid} and {@code index}.
+     * @param hash Transaction ID of the referenced transaction
+     * @param index Output index of the referenced output
+     * @return a new transaction outpoint
+     */
+    public static TransactionOutPoint of(Sha256Hash hash, long index) {
+        return new TransactionOutPoint(hash, index);
+    }
+
+    /**
+     * Create a {@code TransactionOutPoint} <i>from</i> an existing {@link Transaction}.
+     * @param fromTx transaction the new outpoint will reference (and be "connected to")
+     * @param index index of the transaction output the new outpoint will reference
+     * @return a new transaction outpoint
+     */
+    public static TransactionOutPoint from(Transaction fromTx, long index) {
+        return new TransactionOutPoint (fromTx.getTxId(), index, fromTx, null);
+    }
+
+    /**
+     * Create a {@code TransactionOutPoint} <i>from</i> an existing {@link TransactionOutput}.
+     * @param connectedOutput transaction output the new outpoint will reference (and be "connected to")
+     * @return a new transaction outpoint
+     */
+    public static TransactionOutPoint from(TransactionOutput connectedOutput) {
+        return new TransactionOutPoint(connectedOutput.getParentTransactionHash(), connectedOutput.getIndex(), null,
+                connectedOutput);
     }
 
     private TransactionOutPoint(Sha256Hash hash, long index, @Nullable Transaction fromTx,
@@ -91,6 +133,11 @@ public class TransactionOutPoint {
         checkArgument(index >= 0 && index <= ByteUtils.MAX_UNSIGNED_INTEGER, () ->
                 "index out of range: " + index);
         this.index = index;
+        if (fromTx != null) {
+            TransactionOutput outputFromTx = fromTx.getOutput(index);
+            Objects.requireNonNull(outputFromTx);
+            checkArgument(connectedOutput == null, () -> "Both fromTx and connectedOutput are non-null");
+        }
         this.fromTx = fromTx;
         this.connectedOutput = connectedOutput;
     }
@@ -103,7 +150,7 @@ public class TransactionOutPoint {
      * @throws BufferOverflowException if the outpoint doesn't fit the remaining buffer
      */
     public ByteBuffer write(ByteBuffer buf) throws BufferOverflowException {
-        buf.put(hash.serialize());
+        hash.write(buf);
         ByteUtils.writeInt32LE(index, buf);
         return buf;
     }
@@ -117,37 +164,34 @@ public class TransactionOutPoint {
         return write(ByteBuffer.allocate(BYTES)).array();
     }
 
-    /** @deprecated use {@link #serialize()} */
-    @Deprecated
-    public byte[] bitcoinSerialize() {
-        return serialize();
-    }
-
-    /** @deprecated use {@link #BYTES} */
-    @Deprecated
-    public int getMessageSize() {
-        return BYTES;
-    }
-
     /**
      * An outpoint is a part of a transaction input that points to the output of another transaction. If we have both
-     * sides in memory, and they have been linked together, this returns a pointer to the connected output, or null
-     * if there is no such connection.
+     * sides in memory, and they have been linked together, this returns a pointer to the connected output, or {@code
+     * null} if we don't have the output. In the latter case, {@link #hash()} and {@link #index()} could be used to
+     * acquire the output elsewhere.
+     *
+     * @return output this outpoint points to, or {@code null} if we don't have the output
      */
     @Nullable
     public TransactionOutput getConnectedOutput() {
-        if (fromTx != null) {
-            return fromTx.getOutput(index);
-        } else if (connectedOutput != null) {
-            return connectedOutput;
-        }
-        return null;
+        return (fromTx != null) ? fromTx.getOutput(index) : connectedOutput;
+    }
+
+    /**
+     * Return the connected {@link Transaction} if available.
+     * @return connected transaction or {@code null} if not available
+     */
+    @Nullable
+    public Transaction getFromTx() {
+        return fromTx;
     }
 
     /**
      * Returns the pubkey script from the connected output.
      * @throws java.lang.NullPointerException if there is no connected output.
+     * @deprecated Use {@link #getConnectedOutput()}
      */
+    @Deprecated
     public byte[] getConnectedPubKeyScript() {
         byte[] result = Objects.requireNonNull(getConnectedOutput()).getScriptBytes();
         checkState(result.length > 0);
@@ -156,29 +200,17 @@ public class TransactionOutPoint {
 
     /**
      * Returns the ECKey identified in the connected output, for either P2PKH, P2WPKH or P2PK scripts.
-     * For P2SH scripts you can use {@link #getConnectedRedeemData(KeyBag)} and then get the
+     * For P2SH scripts you can use {@link KeyBag#getConnectedRedeemData(TransactionOutPoint)} and then get the
      * key from RedeemData.
      * If the script form cannot be understood, throws ScriptException.
      *
      * @return an ECKey or null if the connected key cannot be found in the wallet.
+     * @deprecated Use {@link KeyBag#getConnectedKey(TransactionOutPoint)}
      */
+    @Deprecated
     @Nullable
     public ECKey getConnectedKey(KeyBag keyBag) throws ScriptException {
-        TransactionOutput connectedOutput = getConnectedOutput();
-        Objects.requireNonNull(connectedOutput, "Input is not connected so cannot retrieve key");
-        Script connectedScript = connectedOutput.getScriptPubKey();
-        if (ScriptPattern.isP2PKH(connectedScript)) {
-            byte[] addressBytes = ScriptPattern.extractHashFromP2PKH(connectedScript);
-            return keyBag.findKeyFromPubKeyHash(addressBytes, ScriptType.P2PKH);
-        } else if (ScriptPattern.isP2WPKH(connectedScript)) {
-            byte[] addressBytes = ScriptPattern.extractHashFromP2WH(connectedScript);
-            return keyBag.findKeyFromPubKeyHash(addressBytes, ScriptType.P2WPKH);
-        } else if (ScriptPattern.isP2PK(connectedScript)) {
-            byte[] pubkeyBytes = ScriptPattern.extractKeyFromP2PK(connectedScript);
-            return keyBag.findKeyFromPubKey(pubkeyBytes);
-        } else {
-            throw new ScriptException(ScriptError.SCRIPT_ERR_UNKNOWN_ERROR, "Could not understand form of connected output script: " + connectedScript);
-        }
+        return keyBag.getConnectedKey(this);
     }
 
     /**
@@ -187,35 +219,20 @@ public class TransactionOutPoint {
      * If the script forms cannot be understood, throws ScriptException.
      *
      * @return a RedeemData or null if the connected data cannot be found in the wallet.
+     * @deprecated Use {@link KeyBag#getConnectedRedeemData(TransactionOutPoint)}
      */
+    @Deprecated
     @Nullable
     public RedeemData getConnectedRedeemData(KeyBag keyBag) throws ScriptException {
-        TransactionOutput connectedOutput = getConnectedOutput();
-        Objects.requireNonNull(connectedOutput, "Input is not connected so cannot retrieve key");
-        Script connectedScript = connectedOutput.getScriptPubKey();
-        if (ScriptPattern.isP2PKH(connectedScript)) {
-            byte[] addressBytes = ScriptPattern.extractHashFromP2PKH(connectedScript);
-            return RedeemData.of(keyBag.findKeyFromPubKeyHash(addressBytes, ScriptType.P2PKH), connectedScript);
-        } else if (ScriptPattern.isP2WPKH(connectedScript)) {
-            byte[] addressBytes = ScriptPattern.extractHashFromP2WH(connectedScript);
-            return RedeemData.of(keyBag.findKeyFromPubKeyHash(addressBytes, ScriptType.P2WPKH), connectedScript);
-        } else if (ScriptPattern.isP2PK(connectedScript)) {
-            byte[] pubkeyBytes = ScriptPattern.extractKeyFromP2PK(connectedScript);
-            return RedeemData.of(keyBag.findKeyFromPubKey(pubkeyBytes), connectedScript);
-        } else if (ScriptPattern.isP2SH(connectedScript)) {
-            byte[] scriptHash = ScriptPattern.extractHashFromP2SH(connectedScript);
-            return keyBag.findRedeemDataFromScriptHash(scriptHash);
-        } else {
-            throw new ScriptException(ScriptError.SCRIPT_ERR_UNKNOWN_ERROR, "Could not understand form of connected output script: " + connectedScript);
-        }
+        return keyBag.getConnectedRedeemData(this);
     }
 
     /**
-     * Returns a copy of this outpoint, but with the connectedOutput removed.
-     * @return outpoint with removed connectedOutput
+     * Returns a copy of this outpoint, but without either {@code fromTx} or {@code connectedOutput}.
+     * @return outpoint with no connections
      */
     public TransactionOutPoint disconnectOutput() {
-        return new TransactionOutPoint(hash, index, fromTx, null);
+        return new TransactionOutPoint(hash, index, null, null);
     }
 
     /**
@@ -224,15 +241,17 @@ public class TransactionOutPoint {
      * @return outpoint with fromTx set
      */
     public TransactionOutPoint connectTransaction(Transaction transaction) {
-        return new TransactionOutPoint(hash, index, Objects.requireNonNull(transaction), connectedOutput);
+        return new TransactionOutPoint(hash, index, Objects.requireNonNull(transaction), null);
     }
 
     /**
      * Returns a copy of this outpoint, but with fromTx removed.
      * @return outpoint with removed fromTx
+     * @deprecated use {@link #disconnectOutput()}
      */
+    @Deprecated
     public TransactionOutPoint disconnectTransaction() {
-        return new TransactionOutPoint(hash, index, null, connectedOutput);
+        return disconnectOutput();
     }
 
     @Override
@@ -252,22 +271,6 @@ public class TransactionOutPoint {
      */
     public long index() {
         return index;
-    }
-
-    /**
-     * @deprecated Use {@link #hash()}
-     */
-    @Deprecated
-    public Sha256Hash getHash() {
-        return hash();
-    }
-
-    /**
-     * @deprecated Use {@link #index()}
-     */
-    @Deprecated
-    public long getIndex() {
-        return index();
     }
 
     @Override

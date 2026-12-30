@@ -17,8 +17,8 @@
 
 package org.bitcoinj.crypto;
 
-import com.google.common.collect.Lists;
-import com.google.common.primitives.Bytes;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.bitcoinj.base.Address;
 import org.bitcoinj.base.LegacyAddress;
 import org.bitcoinj.base.ScriptType;
@@ -30,6 +30,9 @@ import org.bitcoinj.core.Transaction;
 import org.bitcoinj.crypto.ECKey.ECDSASignature;
 import org.bitcoinj.crypto.internal.CryptoUtils;
 import org.bitcoinj.base.internal.FutureUtils;
+import org.bitcoinj.base.internal.Secp256k1Constants;
+import org.bitcoinj.crypto.utils.MessageVerifyUtils;
+import org.jspecify.annotations.Nullable;
 import org.junit.Before;
 import org.junit.Ignore;
 import org.junit.Test;
@@ -39,6 +42,10 @@ import org.slf4j.LoggerFactory;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.security.SignatureException;
+import java.security.spec.ECField;
+import java.security.spec.ECFieldFp;
+import java.security.spec.ECParameterSpec;
+import java.security.spec.ECPoint;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -55,6 +62,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -68,8 +76,8 @@ public class ECKeyTest {
     private KeyCrypter keyCrypter;
 
     private static final int SCRYPT_ITERATIONS = 256;
-    private static CharSequence PASSWORD1 = "my hovercraft has eels";
-    private static CharSequence WRONG_PASSWORD = "it is a snowy day today";
+    private static final CharSequence PASSWORD1 = "my hovercraft has eels";
+    private static final CharSequence WRONG_PASSWORD = "it is a snowy day today";
 
     @Before
     public void setUp() {
@@ -81,7 +89,7 @@ public class ECKeyTest {
         // Check that we never generate an S value that is larger than half the curve order. This avoids a malleability
         // issue that can allow someone to change a transaction [hash] without invalidating the signature.
         final byte ITERATIONS = 10;
-        final ECKey key = new ECKey();
+        final ECKey key = ECKey.random();
 
         Function<Byte, ECKey.ECDSASignature> signer = b -> key.sign(Sha256Hash.of(new byte[]{b}));
         Function<Byte, CompletableFuture<ECKey.ECDSASignature>> asyncSigner = b -> CompletableFuture.supplyAsync(() -> signer.apply(b));
@@ -100,7 +108,7 @@ public class ECKeyTest {
         assertEquals(first, duplicate);
         assertEquals(first.hashCode(), duplicate.hashCode());
 
-        final ECKey.ECDSASignature highS = new ECKey.ECDSASignature(first.r, ECKey.CURVE.getN().subtract(first.s));
+        final ECKey.ECDSASignature highS = new ECKey.ECDSASignature(first.r, Secp256k1Constants.N.subtract(first.s));
         assertFalse(highS.isCanonical());
     }
 
@@ -178,7 +186,7 @@ public class ECKeyTest {
         assertTrue(decodedKey.verify(message, roundtripKey.sign(Sha256Hash.wrap(message)).encodeToDER()));
 
         // Verify bytewise equivalence of public keys (i.e. compression state is preserved)
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
         ECKey key2 = ECKey.fromASN1(key.toASN1());
         assertArrayEquals(key.getPubKey(), key2.getPubKey());
     }
@@ -193,6 +201,50 @@ public class ECKeyTest {
     }
 
     @Test
+    public void createP2PKAddress() {
+        String addr = "mqAJmaxMcG5pPHHc3H3NtyXzY7kGbNSckL";
+        String privkey = "92shANodC6Y4evT5kFzjNFQAdjqTtHAnDTLzqBBq4BbKUPg7sZN";
+        ECKey key = DumpedPrivateKey.fromBase58(TESTNET, privkey).getKey();
+        Address address = key.toAddress(ScriptType.P2PKH, TESTNET);
+
+        assertTrue(address instanceof LegacyAddress);
+        assertEquals(addr, address.toString());
+    }
+
+    @Test
+    public void createP2WPKAddress() {
+        String addr = "tgrs1q0yy3juscd3zfavw76g4h3eqdqzda7qyf7yu6ls";
+
+        ECKey key = ECKey.fromPrivate(
+                ByteUtils.parseHex("eb696a065ef48a2192da5b28b694f87544b30fae8327c4510137a922f32c6dcf"));
+        assertEquals("03ad1d8e89212f0b92c74d23bb710c00662ad1470198ac48c43f7d6f93a2a26873",
+                key.getPublicKeyAsHex());
+
+        Address address = key.toAddress(ScriptType.P2WPKH, TESTNET);
+
+        assertTrue(address instanceof SegwitAddress);
+        assertEquals(0, ((SegwitAddress) address).getWitnessVersion());
+        assertEquals(addr, address.toString());
+    }
+
+    @Test
+    @Ignore("Can't create Taproot addresses from keys yet")
+    public void createP2TRAddress() {
+        String addr = "TBD";
+
+        ECKey key = ECKey.fromPrivate(
+                ByteUtils.parseHex("eb696a065ef48a2192da5b28b694f87544b30fae8327c4510137a922f32c6dcf"));
+        assertEquals("03ad1d8e89212f0b92c74d23bb710c00662ad1470198ac48c43f7d6f93a2a26873",
+                key.getPublicKeyAsHex());
+
+        Address address = key.toAddress(ScriptType.P2TR, TESTNET);
+
+        assertTrue(address instanceof SegwitAddress);
+        assertEquals(1, ((SegwitAddress) address).getWitnessVersion());
+        assertEquals(addr, address.toString());
+    }
+
+    @Test
     public void base58Encoding_leadingZero() {
         String privkey = "91axuYLa8xK796DnBXXsMbjuc8pDYxYgJyQMvFzrZ6UfXevJ9yp";
         ECKey key = DumpedPrivateKey.fromBase58(TESTNET, privkey).getKey();
@@ -204,7 +256,7 @@ public class ECKeyTest {
     public void base58Encoding_stress() {
         // Replace the loop bound with 1000 to get some keys with leading zero byte
         for (int i = 0 ; i < 20 ; i++) {
-            ECKey key = new ECKey();
+            ECKey key = ECKey.random();
             ECKey key1 = DumpedPrivateKey.fromBase58(TESTNET,
                     key.getPrivateKeyEncoded(TESTNET).toString()).getKey();
             assertEquals(ByteUtils.formatHex(key.getPrivKeyBytes()),
@@ -214,14 +266,15 @@ public class ECKeyTest {
 
     @Test
     public void signTextMessage() throws Exception {
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
+        Address address = key.toAddress(ScriptType.P2PKH, MAINNET);
         String message = "聡中本";
-        String signatureBase64 = key.signMessage(message);
-        log.info("Message signed with " + key.toAddress(ScriptType.P2PKH, MAINNET) + ": " + signatureBase64);
+        String signatureBase64 = key.signMessage(message, address.getOutputScriptType());
+        log.info("Message signed with " + address + ": " + signatureBase64);
         // Should verify correctly.
-        key.verifyMessage(message, signatureBase64);
+        MessageVerifyUtils.verifyMessage(address, message, signatureBase64);
         try {
-            key.verifyMessage("Evil attacker says hello!", signatureBase64);
+            MessageVerifyUtils.verifyMessage(address, "Evil attacker says hello!", signatureBase64);
             fail();
         } catch (SignatureException e) {
             // OK.
@@ -239,7 +292,8 @@ public class ECKeyTest {
         assertEquals(expectedAddress, gotAddress);
     }
 
-    @Test @Ignore // TODO: find GRS example
+    @Test
+    @Ignore("TODO: find GRS example")
     public void verifyMessageSignedWithUncompressedP2PKHaddress() throws Exception {
         String message = "message signed using an p2pkh address derived from an uncompressed public key";
         String sigBase64 = "HDoME2gqLJApQTOLnce4J7BZcO1yIxUSP6tdKIUBLO99E+BH3uABshRoFzIdVYZo16zpAGtiHq8Xq9YbswDVR1M=";
@@ -249,24 +303,26 @@ public class ECKeyTest {
         assertEquals(expectedAddress, gotAddress);
     }
 
-    @Test @Ignore // TODO: find GRS example
+    @Test
+    @Ignore("TODO: find GRS example")
     public void verifyMessageSignedWithNativeSegwitP2WPKHAddress() throws Exception {
         String message = "This msg was signed with a native SegWit v0 address, the signature header byte therefore is in the range 39-42 (according to BIP 137).";
         String sigBase64 = "KH4/rrraZsPwuuW6pSKVnZVdZXmzLPBOPSS9zz6QLZnTGhO2mHFAs53QLPp94Hahz7kTgNiO6VYZpehMbNHIvNA=";
-        Address expectedAddress = SegwitAddress.fromBech32("grs1qvcl0z7f25sf2u8up5wplk7arwclghh7de8fy6l", MAINNET);
+        Address expectedAddress = SegwitAddress.fromBech32("bc1qvcl0z7f25sf2u8up5wplk7arwclghh7de8fy6l", MAINNET);
         ECKey key = ECKey.signedMessageToKey(message, sigBase64);
         Address gotAddress = key.toAddress(ScriptType.P2WPKH, MAINNET);
         assertEquals(expectedAddress, gotAddress);
     }
 
-    @Test  @Ignore // TODO: find GRS example
+    @Test
+    @Ignore("TODO: find GRS example")
     public void verifyMessageSignedLegacySegwitP2SH_P2WPKHAddress() throws Exception {
         String message = "This message was signed with a P2SH-P2WPKH address, the signature header byte therefore is in the range 35-38 (according to BIP 137).";
         String sigBase64 = "I6CwPW9ErVV8SphnQbHnOfYcwcqMdJaZRkym5QHzykpzVw38SrftZFaWoqMl+pvJ92hOyj8PjDOQOT2hDXtk5V0=";
         Address expectedAddress = LegacyAddress.fromBase58("3HnHC8dJCqixUBFNYXdz2LFXQwvAkkTR3m", MAINNET);
         ECKey key = ECKey.signedMessageToKey(message, sigBase64);
         final byte[] segwitV0_OpPush20 = {0x00, 0x14};
-        byte[] segwitV0ScriptPubKey = Bytes.concat(segwitV0_OpPush20, key.getPubKeyHash()); // as defined in BIP 141
+        byte[] segwitV0ScriptPubKey = ByteUtils.concat(segwitV0_OpPush20, key.getPubKeyHash()); // as defined in BIP 141
         byte[] scriptHashOfSegwitScript = CryptoUtils.sha256hash160(segwitV0ScriptPubKey);
         Address gotAddress = LegacyAddress.fromScriptHash(MAINNET, scriptHashOfSegwitScript);
         assertEquals(expectedAddress, gotAddress);
@@ -274,13 +330,13 @@ public class ECKeyTest {
 
     @Test
     public void findRecoveryId() {
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
         String message = "Hello World!";
         Sha256Hash hash = Sha256Hash.of(message.getBytes());
         ECKey.ECDSASignature sig = key.sign(hash);
         key = ECKey.fromPublicOnly(key);
 
-        List<Byte> possibleRecIds = Lists.newArrayList((byte) 0, (byte) 1, (byte) 2, (byte) 3);
+        List<Byte> possibleRecIds = Arrays.asList((byte) 0, (byte) 1, (byte) 2, (byte) 3);
         byte recId = key.findRecoveryId(hash, sig);
         assertTrue(possibleRecIds.contains(recId));
     }
@@ -298,7 +354,7 @@ public class ECKeyTest {
 
         byte recId = key.findRecoveryId(hash, sig);
         byte expectedRecId = 0;
-        assertEquals(recId, expectedRecId);
+        assertEquals(expectedRecId, recId);
 
         ECKey pubKey = ECKey.fromPublicOnly(key);
         ECKey recoveredKey = ECKey.recoverFromSignature(recId, sig, hash, true);
@@ -307,7 +363,7 @@ public class ECKeyTest {
 
     @Test
     public void keyRecoveryWithFindRecoveryId() {
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
         String message = "Hello World!";
         Sha256Hash hash = Sha256Hash.of(message.getBytes());
         ECKey.ECDSASignature sig = key.sign(hash);
@@ -320,7 +376,7 @@ public class ECKeyTest {
 
     @Test
     public void keyRecovery() {
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
         String message = "Hello World!";
         Sha256Hash hash = Sha256Hash.of(message.getBytes());
         ECKey.ECDSASignature sig = key.sign(hash);
@@ -340,13 +396,13 @@ public class ECKeyTest {
     @Test
     public void testUnencryptedCreate() {
         TimeUtils.setMockClock();
-        ECKey key = new ECKey();
-        Optional<Instant> time = key.creationTime();
+        ECKey key = ECKey.random();
+        Optional<Instant> time = key.getCreationTime();
         assertTrue(time.isPresent());
         assertFalse(key.isEncrypted());
         byte[] originalPrivateKeyBytes = key.getPrivKeyBytes();
         ECKey encryptedKey = key.encrypt(keyCrypter, keyCrypter.deriveKey(PASSWORD1));
-        assertEquals(time, encryptedKey.creationTime());
+        assertEquals(time, encryptedKey.getCreationTime());
         assertTrue(encryptedKey.isEncrypted());
         assertNull(encryptedKey.getSecretBytes());
         key = encryptedKey.decrypt(keyCrypter.deriveKey(PASSWORD1));
@@ -356,7 +412,7 @@ public class ECKeyTest {
 
     @Test
     public void testEncryptedCreate() {
-        ECKey unencryptedKey = new ECKey();
+        ECKey unencryptedKey = ECKey.random();
         byte[] originalPrivateKeyBytes = Objects.requireNonNull(unencryptedKey.getPrivKeyBytes());
         log.info("Original private key = " + ByteUtils.formatHex(originalPrivateKeyBytes));
         EncryptedData encryptedPrivateKey = keyCrypter.encrypt(unencryptedKey.getPrivKeyBytes(), keyCrypter.deriveKey(PASSWORD1));
@@ -370,7 +426,7 @@ public class ECKeyTest {
 
     @Test
     public void testEncryptionIsReversible() {
-        ECKey originalUnencryptedKey = new ECKey();
+        ECKey originalUnencryptedKey = ECKey.random();
         EncryptedData encryptedPrivateKey = keyCrypter.encrypt(originalUnencryptedKey.getPrivKeyBytes(), keyCrypter.deriveKey(PASSWORD1));
         ECKey encryptedKey = ECKey.fromEncrypted(encryptedPrivateKey, keyCrypter, originalUnencryptedKey.getPubKey());
 
@@ -415,7 +471,7 @@ public class ECKeyTest {
 
     @Test
     public void keyRecoveryWithEncryptedKey() {
-        ECKey unencryptedKey = new ECKey();
+        ECKey unencryptedKey = ECKey.random();
         AesKey aesKey =  keyCrypter.deriveKey(PASSWORD1);
         ECKey encryptedKey = unencryptedKey.encrypt(keyCrypter, aesKey);
 
@@ -437,7 +493,7 @@ public class ECKeyTest {
 
     @Test
     public void roundTripDumpedPrivKey() {
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
         assertTrue(key.isCompressed());
         String base58 = key.getPrivateKeyEncoded(TESTNET).toString();
         ECKey key2 = DumpedPrivateKey.fromBase58(TESTNET, base58).getKey();
@@ -448,15 +504,15 @@ public class ECKeyTest {
 
     @Test
     public void clear() {
-        ECKey unencryptedKey = new ECKey();
-        ECKey encryptedKey = (new ECKey()).encrypt(keyCrypter, keyCrypter.deriveKey(PASSWORD1));
+        ECKey unencryptedKey = ECKey.random();
 
         checkSomeBytesAreNonZero(unencryptedKey.getPrivKeyBytes());
+        assertNull(unencryptedKey.getEncryptedPrivateKey());
 
-        // The encryptedPrivateKey should be null in an unencrypted ECKey anyhow but check all the same.
-        assertTrue(unencryptedKey.getEncryptedPrivateKey() == null);
+        ECKey encryptedKey = ECKey.random().encrypt(keyCrypter, keyCrypter.deriveKey(PASSWORD1));
 
-        checkSomeBytesAreNonZero(encryptedKey.getSecretBytes());
+        assertNull(encryptedKey.getSecretBytes());
+        assertNotNull(encryptedKey.getEncryptedPrivateKey());
         checkSomeBytesAreNonZero(encryptedKey.getEncryptedPrivateKey().encryptedBytes);
         checkSomeBytesAreNonZero(encryptedKey.getEncryptedPrivateKey().initialisationVector);
     }
@@ -464,55 +520,35 @@ public class ECKeyTest {
     @Test
     public void testCanonicalSigs() throws Exception {
         // Tests the canonical sigs from Bitcoin Core unit tests
-        InputStream in = getClass().getResourceAsStream("sig_canonical.json");
-
-        // Poor man's JSON parser (because pulling in a lib for this is overkill)
-        while (in.available() > 0) {
-            while (in.available() > 0 && in.read() != '"') ;
-            if (in.available() < 1)
-                break;
-
-            StringBuilder sig = new StringBuilder();
-            int c;
-            while (in.available() > 0 && (c = in.read()) != '"')
-                sig.append((char)c);
-
-            assertTrue(TransactionSignature.isEncodingCanonical(ByteUtils.parseHex(sig.toString())));
+        try (InputStream in = getClass().getResourceAsStream("sig_canonical.json")) {
+            List<String> list = new ObjectMapper().readValue(in, new TypeReference<List<String>>() {
+            });
+            list.forEach(sig -> assertTrue(TransactionSignature.isEncodingCanonical(ByteUtils.parseHex(sig))));
         }
-        in.close();
     }
 
     @Test
     public void testNonCanonicalSigs() throws Exception {
         // Tests the noncanonical sigs from Bitcoin Core unit tests
-        InputStream in = getClass().getResourceAsStream("sig_noncanonical.json");
-
-        // Poor man's JSON parser (because pulling in a lib for this is overkill)
-        while (in.available() > 0) {
-            while (in.available() > 0 && in.read() != '"') ;
-            if (in.available() < 1)
-                break;
-
-            StringBuilder sig = new StringBuilder();
-            int c;
-            while (in.available() > 0 && (c = in.read()) != '"')
-                sig.append((char)c);
-
-            try {
-                final String sigStr = sig.toString();
-                assertFalse(TransactionSignature.isEncodingCanonical(ByteUtils.parseHex(sigStr)));
-            } catch (IllegalArgumentException e) {
-                // Expected for non-hex strings in the JSON that we should ignore
-            }
+        try (InputStream in = getClass().getResourceAsStream("sig_noncanonical.json")) {
+            List<String> list = new ObjectMapper().readValue(in, new TypeReference<List<String>>() {
+            });
+            list.forEach(sig -> {
+                try {
+                    byte[] sigBytes = ByteUtils.parseHex(sig);
+                    assertFalse(TransactionSignature.isEncodingCanonical(sigBytes));
+                } catch (IllegalArgumentException e) {
+                    // Expected from `parseHex()` for non-hex strings in the JSON that we should ignore
+                }
+            });
         }
-        in.close();
     }
 
     @Test
     public void testCreatedSigAndPubkeyAreCanonical() {
         // Tests that we will not generate non-canonical pubkeys or signatures
         // We dump failed data to error log because this test is not expected to be deterministic
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
         if (!ECKey.isPubKeyCanonical(key.getPubKey())) {
             log.error(ByteUtils.formatHex(key.getPubKey()));
             fail();
@@ -549,15 +585,15 @@ public class ECKeyTest {
         ECKey.isPubKeyCompressed(ByteUtils.parseHex("0438746c59d46d5408bf8b1d0af5740fe1a6e1703fcb56b2953f0b965c740d256f"));
     }
 
-    private static boolean checkSomeBytesAreNonZero(byte[] bytes) {
-        if (bytes == null) return false;
-        for (byte b : bytes) if (b != 0) return true;
-        return false;
+    private static void checkSomeBytesAreNonZero(byte[] bytes) {
+        assertNotNull(bytes);
+        for (byte b : bytes) if (b != 0) return;
+        fail("Expected non-zero bytes");
     }
 
     @Test
     public void testPublicKeysAreEqual() {
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
         ECKey pubKey1 = ECKey.fromPublicOnly(key);
         assertTrue(pubKey1.isCompressed());
         ECKey pubKey2 = pubKey1.decompress();
@@ -570,5 +606,58 @@ public class ECKeyTest {
         final byte[] bytes = new byte[33];
         bytes[0] = 42;
         ECKey.fromPrivate(bytes);
+    }
+
+    static final org.bouncycastle.math.ec.ECPoint BC_INFINITY = ECKey.ecDomainParameters().getCurve().getInfinity();
+    static final ECPoint JC_INFINITY = ECPoint.POINT_INFINITY;
+
+    @Test
+    public void testGetWRandomPoint() {
+        ECKey key = ECKey.random();
+        ECPoint jcPoint = key.getW();
+        org.bouncycastle.math.ec.ECPoint bcPoint = ECKey.toBCPoint(jcPoint);
+        assertEquals(key.getPubKeyPoint(), bcPoint);
+    }
+
+    @Test
+    public void testGetEncoded() {
+        // Java Cryptography encoding should be the same as Bouncy Castle
+        ECKey compressedKey = ECKey.random();
+        byte[] compressedEncoding = compressedKey.getEncoded();
+        assertArrayEquals(compressedKey.getPubKey(), compressedEncoding);
+
+        ECKey uncompressedKey = compressedKey.decompress();
+        byte[] uncompressedEncoding = uncompressedKey.getEncoded();
+        assertArrayEquals(uncompressedKey.getPubKey(), uncompressedEncoding);
+    }
+
+    @Test
+    public void convertRandomPoint() {
+        org.bouncycastle.math.ec.ECPoint bcPoint = ECKey.random().getPubKeyPoint();
+        ECPoint jcPoint = ECKey.toJCPoint(bcPoint);
+        assertEquals(bcPoint, ECKey.toBCPoint(jcPoint));
+    }
+
+    @Test
+    public void infinityConversionTest() {
+        assertEquals(JC_INFINITY, ECKey.toJCPoint(BC_INFINITY));
+        assertEquals(BC_INFINITY, ECKey.toBCPoint(JC_INFINITY));
+    }
+
+    @Test
+    public void testECPublicKeyInterface() {
+        ECKey compressedKey = ECKey.random();
+        assertEquals("Secp256k1", compressedKey.getAlgorithm());
+        assertEquals("Compressed SEC", compressedKey.getFormat());
+
+        ECParameterSpec spec = compressedKey.getParams();
+        ECField field = spec.getCurve().getField();
+        assertTrue(field instanceof ECFieldFp);
+        ECFieldFp fieldFp = (ECFieldFp) field;
+        assertEquals(Secp256k1Constants.P, fieldFp.getP());
+
+        ECKey uncompressedKey = compressedKey.decompress();
+        assertEquals("Uncompressed SEC", uncompressedKey.getFormat());
+
     }
 }

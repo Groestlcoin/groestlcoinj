@@ -42,13 +42,13 @@ public abstract class MessageSerializer {
     /**
      * Reads a message from the given ByteBuffer and returns it.
      */
-    public abstract Message deserialize(ByteBuffer in) throws ProtocolException, IOException, UnsupportedOperationException;
+    public abstract Message deserialize(ByteBuffer in) throws ProtocolException, UnsupportedOperationException;
 
     /**
      * Deserializes only the header in case packet meta data is needed before decoding
      * the payload. This method assumes you have already called seekPastMagicBytes()
      */
-    public abstract BitcoinSerializer.BitcoinPacketHeader deserializeHeader(ByteBuffer in) throws ProtocolException, IOException, UnsupportedOperationException;
+    public abstract BitcoinSerializer.BitcoinPacketHeader deserializeHeader(ByteBuffer in) throws ProtocolException, UnsupportedOperationException;
 
     /**
      * Deserialize payload only.  You must provide a header, typically obtained by calling
@@ -106,7 +106,7 @@ public abstract class MessageSerializer {
     public abstract void seekPastMagicBytes(ByteBuffer in) throws BufferUnderflowException;
 
     /**
-     * Writes message to to the output stream.
+     * Writes message to the output stream.
      * 
      * @throws UnsupportedOperationException if this serializer/deserializer
      * does not support serialization. This can occur either because it's a dummy
@@ -116,7 +116,7 @@ public abstract class MessageSerializer {
     public abstract void serialize(String name, byte[] message, OutputStream out) throws IOException, UnsupportedOperationException;
 
     /**
-     * Writes message to to the output stream.
+     * Writes message to the output stream.
      * 
      * @throws UnsupportedOperationException if this serializer/deserializer
      * does not support serialization. This can occur either because it's a dummy

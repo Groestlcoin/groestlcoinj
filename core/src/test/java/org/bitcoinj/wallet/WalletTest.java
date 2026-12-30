@@ -17,12 +17,15 @@
 
 package org.bitcoinj.wallet;
 
-import com.google.common.collect.Lists;
 import junitparams.JUnitParamsRunner;
 import junitparams.Parameters;
 import org.bitcoinj.base.BitcoinNetwork;
+import org.bitcoinj.base.Network;
 import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.internal.TimeUtils;
+import org.bitcoinj.core.TestBlocks;
+import org.bitcoinj.core.UTXO;
+import org.bitcoinj.core.UTXOProvider;
 import org.bitcoinj.crypto.AesKey;
 import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.core.AbstractBlockChain;
@@ -44,25 +47,21 @@ import org.bitcoinj.core.TransactionOutPoint;
 import org.bitcoinj.core.TransactionOutput;
 import org.bitcoinj.core.TransactionWitness;
 import org.bitcoinj.core.VerificationException;
-import org.bitcoinj.crypto.ChildNumber;
 import org.bitcoinj.crypto.DeterministicKey;
 import org.bitcoinj.crypto.HDPath;
 import org.bitcoinj.crypto.KeyCrypter;
 import org.bitcoinj.crypto.KeyCrypterException;
 import org.bitcoinj.crypto.KeyCrypterScrypt;
-import org.bitcoinj.crypto.MnemonicCode;
 import org.bitcoinj.crypto.MnemonicException;
 import org.bitcoinj.crypto.TransactionSignature;
 import org.bitcoinj.crypto.internal.CryptoUtils;
 import org.bitcoinj.script.Script;
 import org.bitcoinj.script.ScriptBuilder;
 import org.bitcoinj.script.ScriptChunk;
+import org.bitcoinj.script.ScriptExecution;
 import org.bitcoinj.script.ScriptPattern;
-import org.bitcoinj.signers.TransactionSigner;
 import org.bitcoinj.store.BlockStoreException;
-import org.bitcoinj.store.MemoryBlockStore;
 import org.bitcoinj.testing.FakeTxBuilder;
-import org.bitcoinj.testing.KeyChainTransactionSigner;
 import org.bitcoinj.testing.MockTransactionBroadcaster;
 import org.bitcoinj.testing.NopTransactionSigner;
 import org.bitcoinj.testing.TestWithWallet;
@@ -70,12 +69,13 @@ import org.bitcoinj.utils.ExchangeRate;
 import org.bitcoinj.base.utils.Fiat;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.KeyChain.KeyPurpose;
-import org.bitcoinj.wallet.Protos.Wallet.EncryptionType;
+import org.bitcoinj.protobuf.wallet.Protos;
 import org.bitcoinj.wallet.Wallet.BalanceType;
 import org.bitcoinj.wallet.WalletTransaction.Pool;
 import org.easymock.EasyMock;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.slf4j.Logger;
@@ -100,7 +100,6 @@ import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -114,10 +113,11 @@ import static org.bitcoinj.base.Coin.valueOf;
 import static org.bitcoinj.testing.FakeTxBuilder.createFakeBlock;
 import static org.bitcoinj.testing.FakeTxBuilder.createFakeTx;
 import static org.bitcoinj.testing.FakeTxBuilder.createFakeTxWithoutChangeAddress;
-import static org.bitcoinj.testing.FakeTxBuilder.makeSolvedTestBlock;
+import static org.bitcoinj.testing.FakeTxBuilder.makeTestBlock;
 import static org.bitcoinj.testing.FakeTxBuilder.roundTripTransaction;
 import static org.easymock.EasyMock.createMock;
 import static org.easymock.EasyMock.replay;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.closeTo;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -126,7 +126,6 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertThat;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -138,26 +137,19 @@ public class WalletTest extends TestWithWallet {
     private static final CharSequence PASSWORD1 = "my helicopter contains eels";
     private static final CharSequence WRONG_PASSWORD = "nothing noone nobody nowhere";
 
-    private final Address OTHER_ADDRESS = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
-    private final Address OTHER_SEGWIT_ADDRESS = new ECKey().toAddress(ScriptType.P2WPKH, TESTNET);
+    private final Address OTHER_ADDRESS = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
+    private final Address OTHER_SEGWIT_ADDRESS = ECKey.random().toAddress(ScriptType.P2WPKH, TESTNET);
 
-    @Before
-    @Override
-    public void setUp() throws Exception {
-        super.setUp();
-    }
+    private static final Coin TEST_TX_FEE_RATE = Coin.valueOf(100_000); // per vkB
 
-    @After
-    @Override
-    public void tearDown() throws Exception {
-        super.tearDown();
+    public WalletTest() throws BlockStoreException {
     }
 
     @Test
     public void createBasic() {
         Wallet wallet = Wallet.createBasic(TESTNET);
         assertEquals(0, wallet.getKeyChainGroupSize());
-        wallet.importKey(new ECKey());
+        wallet.importKey(ECKey.random());
         assertEquals(1, wallet.getKeyChainGroupSize());
     }
 
@@ -418,7 +410,7 @@ public class WalletTest extends TestWithWallet {
         // Send some pending coins to the wallet.
         Transaction t1 = sendMoneyToWallet(wallet, null, amount, toAddress);
         Threading.waitForUserCode();
-        final CompletableFuture<TransactionConfidence> depthFuture = t1.getConfidence().getDepthFuture(1);
+        final CompletableFuture<TransactionConfidence> depthFuture = wallet.waitForConfirmations(t1, 1);
         assertFalse(depthFuture.isDone());
         assertEquals(ZERO, wallet.getBalance(Wallet.BalanceType.AVAILABLE));
         assertEquals(amount, wallet.getBalance(Wallet.BalanceType.ESTIMATED));
@@ -510,7 +502,7 @@ public class WalletTest extends TestWithWallet {
         List<ScriptChunk> scriptSigChunks = t2.getInput(0).getScriptSig().chunks();
         // check 'from address' -- in a unit test this is fine
         assertEquals(2, scriptSigChunks.size());
-        assertEquals(myAddress, LegacyAddress.fromPubKeyHash(TESTNET, CryptoUtils.sha256hash160(scriptSigChunks.get(1).data)));
+        assertEquals(myAddress, LegacyAddress.fromPubKeyHash(TESTNET, CryptoUtils.sha256hash160(scriptSigChunks.get(1).pushData())));
         assertEquals(TransactionConfidence.ConfidenceType.UNKNOWN, t2.getConfidence().getConfidenceType());
 
         // We have NOT proven that the signature is correct!
@@ -649,14 +641,14 @@ public class WalletTest extends TestWithWallet {
     public void balances() throws Exception {
         Coin nanos = COIN;
         Transaction tx1 = sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN, nanos);
-        assertEquals(nanos, tx1.getValueSentToMe(wallet));
-        assertTrue(tx1.getWalletOutputs(wallet).size() >= 1);
+        assertEquals(nanos, wallet.getValueSentToMe(tx1));
+        assertTrue(wallet.getWalletOutputs(tx1).size() >= 1);
         // Send 0.10 to somebody else.
         Transaction send1 = wallet.createSend(OTHER_ADDRESS, valueOf(0, 10));
         // Reserialize.
         Transaction send2 = TESTNET_PARAMS.getDefaultSerializer().makeTransaction(ByteBuffer.wrap(send1.serialize()));
-        assertEquals(nanos, send2.getValueSentFromMe(wallet));
-        assertEquals(ZERO.subtract(valueOf(0, 10)), send2.getValue(wallet));
+        assertEquals(nanos, wallet.getValueSentFromMe(send2));
+        assertEquals(ZERO.subtract(valueOf(0, 10)), wallet.getValue(send2));
     }
 
     @Test
@@ -711,7 +703,7 @@ public class WalletTest extends TestWithWallet {
         Wallet wallet = Wallet.createDeterministic(TESTNET, ScriptType.P2PKH);
         TransactionOutput to = createMock(TransactionOutput.class);
         EasyMock.expect(to.isAvailableForSpending()).andReturn(true);
-        EasyMock.expect(to.isMineOrWatched(wallet)).andReturn(true);
+        EasyMock.expect(to.getScriptPubKey()).andReturn(ScriptBuilder.createOutputScript(wallet.currentReceiveAddress()));
         EasyMock.expect(to.getSpentBy()).andReturn(
                 new TransactionInput(null, new byte[0], TransactionOutPoint.UNCONNECTED));
 
@@ -754,7 +746,7 @@ public class WalletTest extends TestWithWallet {
         tx2.addInput(output);
         tx2.addOutput(new TransactionOutput(tx2, valueOf(0, 5), myAddress));
         // tx2 doesn't send any coins from us, even though the output is in the wallet.
-        assertEquals(ZERO, tx2.getValueSentFromMe(wallet));
+        assertEquals(ZERO, wallet.getValueSentFromMe(tx2));
     }
 
     @Test
@@ -774,11 +766,11 @@ public class WalletTest extends TestWithWallet {
         Transaction outbound1 = req.tx;
         wallet.commitTx(outbound1);
         sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN, outbound1);
-        assertTrue(outbound1.getWalletOutputs(wallet).size() <= 1); //the change address at most
+        assertTrue(wallet.getWalletOutputs(outbound1).size() <= 1); //the change address at most
         // That other guy gives us the coins right back.
         Transaction inbound2 = new Transaction();
         inbound2.addOutput(new TransactionOutput(inbound2, coinHalf, myAddress));
-        assertTrue(outbound1.getWalletOutputs(wallet).size() >= 1);
+        assertTrue(wallet.getWalletOutputs(outbound1).size() >= 1);
         inbound2.addInput(outbound1.getOutput(0));
         sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN, inbound2);
         assertEquals(coin1, wallet.getBalance());
@@ -796,7 +788,7 @@ public class WalletTest extends TestWithWallet {
         // Create a send to a merchant of all our coins.
         Transaction send1 = wallet.createSend(OTHER_ADDRESS, valueOf(2, 90));
         // Create a double spend of just the first one.
-        Address BAD_GUY = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+        Address BAD_GUY = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
         Transaction send2 = wallet.createSend(BAD_GUY, COIN);
         send2 = TESTNET_PARAMS.getDefaultSerializer().makeTransaction(ByteBuffer.wrap(send2.serialize()));
         // Broadcast send1, it's now pending.
@@ -859,13 +851,13 @@ public class WalletTest extends TestWithWallet {
         // Test that we handle the attack correctly: a double spend on the chain moves transactions from pending to dead.
         // This needs to work both for transactions we create, and that we receive from others.
         final Transaction[] eventDead = new Transaction[1];
-        final Transaction[] eventReplacement = new Transaction[1];
+        final Sha256Hash[] eventReplacement = new Sha256Hash[1];
         final int[] eventWalletChanged = new int[1];
         wallet.addTransactionConfidenceEventListener((wallet, tx) -> {
             if (tx.getConfidence().getConfidenceType() ==
                     ConfidenceType.DEAD) {
                 eventDead[0] = tx;
-                eventReplacement[0] = tx.getConfidence().getOverridingTransaction();
+                eventReplacement[0] = tx.getConfidence().getOverridingTxId();
             }
         });
 
@@ -878,7 +870,7 @@ public class WalletTest extends TestWithWallet {
         // Create a send to a merchant.
         Transaction send1 = wallet.createSend(OTHER_ADDRESS, valueOf(0, 50));
         // Create a double spend.
-        Address BAD_GUY = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+        Address BAD_GUY = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
         Transaction send2 = wallet.createSend(BAD_GUY, valueOf(0, 50));
         send2 = TESTNET_PARAMS.getDefaultSerializer().makeTransaction(ByteBuffer.wrap(send2.serialize()));
         // Broadcast send1.
@@ -888,7 +880,7 @@ public class WalletTest extends TestWithWallet {
         sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN, send2);
         Threading.waitForUserCode();
         assertEquals(send1, eventDead[0]);
-        assertEquals(send2, eventReplacement[0]);
+        assertEquals(send2.getTxId(), eventReplacement[0]);
         assertEquals(TransactionConfidence.ConfidenceType.DEAD,
                 send1.getConfidence().getConfidenceType());
         assertEquals(send2, received.getOutput(0).getSpentBy().getParentTransaction());
@@ -902,7 +894,7 @@ public class WalletTest extends TestWithWallet {
         Threading.waitForUserCode();
         assertEquals(TransactionConfidence.ConfidenceType.DEAD,
                 doubleSpends.t1.getConfidence().getConfidenceType());
-        assertEquals(doubleSpends.t2, doubleSpends.t1.getConfidence().getOverridingTransaction());
+        assertEquals(doubleSpends.t2.getTxId(), doubleSpends.t1.getConfidence().getOverridingTxId());
         assertEquals(5, eventWalletChanged[0]);
     }
 
@@ -911,7 +903,7 @@ public class WalletTest extends TestWithWallet {
         // Test we keep pending double spends in IN_CONFLICT until one of them is included in a block
         // and we handle reorgs and dependency chains properly.
         // The following graph shows the txns we use in this test and how they are related
-        // (Eg txA1 spends txARoot outputs, txC1 spends txA1 and txB1 outputs, etc).
+        // (E.g. txA1 spends txARoot outputs, txC1 spends txA1 and txB1 outputs, etc).
         // txARoot (10)  -> txA1 (1)  -+
         //                             |--> txC1 (0.10) -> txD1 (0.01)
         // txBRoot (100) -> txB1 (11) -+
@@ -1017,8 +1009,8 @@ public class WalletTest extends TestWithWallet {
         FakeTxBuilder.BlockPair blockPair2 = createFakeBlock(blockStore, blockPair0.storedBlock, 2, txA1, txB1);
         wallet.receiveFromBlock(txA1, blockPair2.storedBlock, AbstractBlockChain.NewBlockType.SIDE_CHAIN, 0);
         wallet.receiveFromBlock(txB1, blockPair2.storedBlock, AbstractBlockChain.NewBlockType.SIDE_CHAIN, 1);
-        wallet.reorganize(blockPair0.storedBlock, Lists.newArrayList(blockPair1.storedBlock),
-                Lists.newArrayList(blockPair2.storedBlock));
+        wallet.reorganize(blockPair0.storedBlock, Arrays.asList(blockPair1.storedBlock),
+                Arrays.asList(blockPair2.storedBlock));
         assertSpent(txA1);
         assertDead(txA2);
         assertDead(txA3);
@@ -1034,8 +1026,8 @@ public class WalletTest extends TestWithWallet {
         wallet.receiveFromBlock(txA1, blockPair3.storedBlock, AbstractBlockChain.NewBlockType.SIDE_CHAIN, 0);
         wallet.receiveFromBlock(txB1, blockPair3.storedBlock, AbstractBlockChain.NewBlockType.SIDE_CHAIN, 1);
         wallet.receiveFromBlock(txC1, blockPair3.storedBlock, AbstractBlockChain.NewBlockType.SIDE_CHAIN, 2);
-        wallet.reorganize(blockPair0.storedBlock, Lists.newArrayList(blockPair2.storedBlock),
-                Lists.newArrayList(blockPair3.storedBlock));
+        wallet.reorganize(blockPair0.storedBlock, Arrays.asList(blockPair2.storedBlock),
+                Arrays.asList(blockPair3.storedBlock));
         assertSpent(txA1);
         assertDead(txA2);
         assertDead(txA3);
@@ -1049,8 +1041,8 @@ public class WalletTest extends TestWithWallet {
         // A reorg: previous block "replaced" by new block containing txB1
         FakeTxBuilder.BlockPair blockPair4 = createFakeBlock(blockStore, blockPair0.storedBlock, 2, txB1);
         wallet.receiveFromBlock(txB1, blockPair4.storedBlock, AbstractBlockChain.NewBlockType.SIDE_CHAIN, 0);
-        wallet.reorganize(blockPair0.storedBlock, Lists.newArrayList(blockPair3.storedBlock),
-                Lists.newArrayList(blockPair4.storedBlock));
+        wallet.reorganize(blockPair0.storedBlock, Arrays.asList(blockPair3.storedBlock),
+                Arrays.asList(blockPair4.storedBlock));
         assertPending(txA1);
         assertDead(txA2);
         assertDead(txA3);
@@ -1064,8 +1056,8 @@ public class WalletTest extends TestWithWallet {
         // A reorg: previous block "replaced" by new block containing txA2
         FakeTxBuilder.BlockPair blockPair5 = createFakeBlock(blockStore, blockPair0.storedBlock, 2, txA2);
         wallet.receiveFromBlock(txA2, blockPair5.storedBlock, AbstractBlockChain.NewBlockType.SIDE_CHAIN, 0);
-        wallet.reorganize(blockPair0.storedBlock, Lists.newArrayList(blockPair4.storedBlock),
-                Lists.newArrayList(blockPair5.storedBlock));
+        wallet.reorganize(blockPair0.storedBlock, Arrays.asList(blockPair4.storedBlock),
+                Arrays.asList(blockPair5.storedBlock));
         assertDead(txA1);
         assertUnspent(txA2);
         assertDead(txA3);
@@ -1078,8 +1070,8 @@ public class WalletTest extends TestWithWallet {
 
         // A reorg: previous block "replaced" by new empty block
         FakeTxBuilder.BlockPair blockPair6 = createFakeBlock(blockStore, blockPair0.storedBlock, 2);
-        wallet.reorganize(blockPair0.storedBlock, Lists.newArrayList(blockPair5.storedBlock),
-                Lists.newArrayList(blockPair6.storedBlock));
+        wallet.reorganize(blockPair0.storedBlock, Arrays.asList(blockPair5.storedBlock),
+                Arrays.asList(blockPair6.storedBlock));
         assertDead(txA1);
         assertPending(txA2);
         assertDead(txA3);
@@ -1122,8 +1114,8 @@ public class WalletTest extends TestWithWallet {
         // A reorg: previous block "replaced" by new block containing doubleSpends.t2
         FakeTxBuilder.BlockPair blockPair2 = createFakeBlock(blockStore, blockPair0.storedBlock, 2, doubleSpends.t2);
         wallet.receiveFromBlock(doubleSpends.t2, blockPair2.storedBlock, AbstractBlockChain.NewBlockType.SIDE_CHAIN, 0);
-        wallet.reorganize(blockPair0.storedBlock, Lists.newArrayList(blockPair1.storedBlock),
-                Lists.newArrayList(blockPair2.storedBlock));
+        wallet.reorganize(blockPair0.storedBlock, Arrays.asList(blockPair1.storedBlock),
+                Arrays.asList(blockPair2.storedBlock));
         assertDead(doubleSpends.t1);
         assertSpent(doubleSpends.t2);
         assertDead(t1b);
@@ -1362,7 +1354,7 @@ public class WalletTest extends TestWithWallet {
         Coin nanos = COIN;
 
         // Create two transactions that share the same input tx.
-        Address badGuy = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+        Address badGuy = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
         Transaction doubleSpentTx = new Transaction();
         TransactionOutput doubleSpentOut = new TransactionOutput(doubleSpentTx, nanos, badGuy);
         doubleSpentTx.addOutput(doubleSpentOut);
@@ -1375,14 +1367,14 @@ public class WalletTest extends TestWithWallet {
         t2.addOutput(o2);
         t2.addInput(doubleSpentOut);
 
-        final Transaction[] called = new Transaction[2];
-        wallet.addCoinsReceivedEventListener((wallet, tx, prevBalance, newBalance) -> called[0] = tx);
+        final Sha256Hash[] called = new Sha256Hash[2];
+        wallet.addCoinsReceivedEventListener((wallet, tx, prevBalance, newBalance) -> called[0] = tx.getTxId());
 
         wallet.addTransactionConfidenceEventListener((wallet, tx) -> {
             if (tx.getConfidence().getConfidenceType() ==
                     ConfidenceType.DEAD) {
-                called[0] = tx;
-                called[1] = tx.getConfidence().getOverridingTransaction();
+                called[0] = tx.getTxId();
+                called[1] = tx.getConfidence().getOverridingTxId();
             }
         });
 
@@ -1390,15 +1382,15 @@ public class WalletTest extends TestWithWallet {
         if (wallet.isPendingTransactionRelevant(t1))
             wallet.receivePending(t1, null);
         Threading.waitForUserCode();
-        assertEquals(t1, called[0]);
+        assertEquals(t1.getTxId(), called[0]);
         assertEquals(nanos, wallet.getBalance(Wallet.BalanceType.ESTIMATED));
         // Now receive a double spend on the best chain.
         called[0] = called[1] = null;
         sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN, t2);
         Threading.waitForUserCode();
         assertEquals(ZERO, wallet.getBalance());
-        assertEquals(t1, called[0]); // dead
-        assertEquals(t2, called[1]); // replacement
+        assertEquals(t1.getTxId(), called[0]); // dead
+        assertEquals(t2.getTxId(), called[1]); // replacement
     }
 
     @Test
@@ -1493,10 +1485,10 @@ public class WalletTest extends TestWithWallet {
         Transaction t3 = createFakeTx(TESTNET, v3, myAddress);
 
         Block genesis = blockStore.getChainHead().getHeader();
-        Block b10 = makeSolvedTestBlock(genesis, t1);
-        Block b11 = makeSolvedTestBlock(genesis, t2);
-        Block b2 = makeSolvedTestBlock(b10, t3);
-        Block b3 = makeSolvedTestBlock(b2);
+        Block b10 = FakeTxBuilder.makeTestBlock(genesis, t1);
+        Block b11 = FakeTxBuilder.makeTestBlock(genesis, t2);
+        Block b2 = FakeTxBuilder.makeTestBlock(b10, t3);
+        Block b3 = FakeTxBuilder.makeTestBlock(b2);
 
         // Receive a block on the best chain - this should set the last block seen hash.
         chain.add(b10);
@@ -1533,14 +1525,14 @@ public class WalletTest extends TestWithWallet {
         assertNotNull(t2);
         // TODO: This code is messy, improve the Script class and fixinate!
         assertEquals(t2.toString(), 1, t2.getInput(0).getScriptSig().chunks().size());
-        assertTrue(t2.getInput(0).getScriptSig().chunks().get(0).data.length > 50);
+        assertTrue(t2.getInput(0).getScriptSig().chunks().get(0).pushData().length > 50);
     }
 
     @Test
     public void isWatching() {
         assertFalse(wallet.isWatching());
         Wallet watchingWallet = Wallet.fromWatchingKey(TESTNET,
-                wallet.getWatchingKey().dropPrivateBytes().dropParent(), ScriptType.P2PKH);
+                wallet.getWatchingKey().withoutPrivateKey().withoutParent(), ScriptType.P2PKH);
         assertTrue(watchingWallet.isWatching());
         wallet.encrypt(PASSWORD1);
         assertFalse(wallet.isWatching());
@@ -1592,17 +1584,17 @@ public class WalletTest extends TestWithWallet {
     @Test
     public void watchingScripts() {
         // Verify that pending transactions to watched addresses are relevant
-        Address watchedAddress = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+        Address watchedAddress = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
         wallet.addWatchedAddress(watchedAddress);
         Coin value = valueOf(5, 0);
         Transaction t1 = createFakeTx(TESTNET, value, watchedAddress);
-        assertTrue(t1.getWalletOutputs(wallet).size() >= 1);
+        assertTrue(wallet.getWalletOutputs(t1).size() >= 1);
         assertTrue(wallet.isPendingTransactionRelevant(t1));
     }
 
     @Test(expected = InsufficientMoneyException.class)
     public void watchingScriptsConfirmed() throws Exception {
-        Address watchedAddress = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+        Address watchedAddress = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
         wallet.addWatchedAddress(watchedAddress);
         sendMoneyToWallet(BlockChain.NewBlockType.BEST_CHAIN, CENT, watchedAddress);
         assertEquals(CENT, wallet.getBalance());
@@ -1615,7 +1607,7 @@ public class WalletTest extends TestWithWallet {
     public void watchingScriptsSentFrom() {
         int baseElements = wallet.getBloomFilterElementCount();
 
-        Address watchedAddress = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+        Address watchedAddress = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
         wallet.addWatchedAddress(watchedAddress);
         assertEquals(baseElements + 1, wallet.getBloomFilterElementCount());
 
@@ -1630,14 +1622,14 @@ public class WalletTest extends TestWithWallet {
         st2.addInput(t2.getOutput(0));
         sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN, st2);
         assertEquals(baseElements + 2, wallet.getBloomFilterElementCount());
-        assertEquals(CENT, st2.getValueSentFromMe(wallet));
+        assertEquals(CENT, wallet.getValueSentFromMe(st2));
     }
 
     @Test
     public void watchingScriptsBloomFilter() {
-        Address watchedAddress = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+        Address watchedAddress = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
         Transaction t1 = createFakeTx(TESTNET, CENT, watchedAddress);
-        TransactionOutPoint outPoint = new TransactionOutPoint(0, t1);
+        TransactionOutPoint outPoint = TransactionOutPoint.from(t1, 0);
         wallet.addWatchedAddress(watchedAddress);
 
         // Note that this has a 1e-12 chance of failing this unit test due to a false positive
@@ -1649,7 +1641,7 @@ public class WalletTest extends TestWithWallet {
 
     @Test
     public void getWatchedAddresses() {
-        Address watchedAddress = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+        Address watchedAddress = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
         wallet.addWatchedAddress(watchedAddress);
         List<Address> watchedAddresses = wallet.getWatchedAddresses();
         assertEquals(1, watchedAddresses.size());
@@ -1660,7 +1652,7 @@ public class WalletTest extends TestWithWallet {
     public void removeWatchedAddresses() {
         List<Address> addressesForRemoval = new ArrayList<>();
         for (int i = 0; i < 10; i++) {
-            Address watchedAddress = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+            Address watchedAddress = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
             addressesForRemoval.add(watchedAddress);
             wallet.addWatchedAddress(watchedAddress);
         }
@@ -1672,7 +1664,7 @@ public class WalletTest extends TestWithWallet {
 
     @Test
     public void removeWatchedAddress() {
-        Address watchedAddress = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+        Address watchedAddress = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
         wallet.addWatchedAddress(watchedAddress);
         wallet.removeWatchedAddress(watchedAddress);
         assertFalse(wallet.isAddressWatched(watchedAddress));
@@ -1682,7 +1674,7 @@ public class WalletTest extends TestWithWallet {
     public void removeScriptsBloomFilter() {
         List<Address> addressesForRemoval = new ArrayList<>();
         for (int i = 0; i < 10; i++) {
-            Address watchedAddress = new ECKey().toAddress(ScriptType.P2PKH, TESTNET);
+            Address watchedAddress = ECKey.random().toAddress(ScriptType.P2PKH, TESTNET);
             addressesForRemoval.add(watchedAddress);
             wallet.addWatchedAddress(watchedAddress);
         }
@@ -1691,7 +1683,7 @@ public class WalletTest extends TestWithWallet {
 
         for (Address addr : addressesForRemoval) {
             Transaction t1 = createFakeTx(TESTNET, CENT, addr);
-            TransactionOutPoint outPoint = new TransactionOutPoint(0, t1);
+            TransactionOutPoint outPoint = TransactionOutPoint.from(t1, 0);
 
             // Note that this has a 1e-12 chance of failing this unit test due to a false positive
             assertFalse(wallet.getBloomFilter(1e-12).contains(outPoint.serialize()));
@@ -1704,11 +1696,10 @@ public class WalletTest extends TestWithWallet {
     @Test
     public void autosaveImmediate() throws Exception {
         // Test that the wallet will save itself automatically when it changes.
-        File f = File.createTempFile("groestlcoinj-unit-test", null);
-
+        File f = File.createTempFile("bitcoinj-unit-test", null);
         Sha256Hash hash1 = Sha256Hash.of(f);
         // Start with zero delay and ensure the wallet file changes after adding a key.
-        wallet.autosaveToFile(f, 0, TimeUnit.SECONDS, null);
+        wallet.autosaveToFile(f, Duration.ZERO, null);
         ECKey key = wallet.freshReceiveKey();
         Sha256Hash hash2 = Sha256Hash.of(f);
         assertFalse("Wallet not saved after generating fresh key", hash1.equals(hash2));  // File has changed.
@@ -1727,9 +1718,9 @@ public class WalletTest extends TestWithWallet {
         // an auto-save cycle of 1 second.
         final File[] results = new File[2];
         final CountDownLatch latch = new CountDownLatch(3);
-        File f = File.createTempFile("groestlcoinj-unit-test", null);
+        File f = File.createTempFile("bitcoinj-unit-test", null);
         Sha256Hash hash1 = Sha256Hash.of(f);
-        wallet.autosaveToFile(f, 1, TimeUnit.SECONDS,
+        wallet.autosaveToFile(f, Duration.ofSeconds(1),
                 new WalletFiles.Listener() {
                     @Override
                     public void onBeforeAutoSave(File tempFile) {
@@ -1777,7 +1768,7 @@ public class WalletTest extends TestWithWallet {
         // Now we shutdown auto-saving and expect wallet changes to remain unsaved, even "important" changes.
         wallet.shutdownAutosaveAndWait();
         results[0] = results[1] = null;
-        ECKey key2 = new ECKey();
+        ECKey key2 = ECKey.random();
         wallet.importKey(key2);
         assertEquals(hash5, Sha256Hash.of(f)); // File has NOT changed.
         sendMoneyToWallet(BlockChain.NewBlockType.BEST_CHAIN, valueOf(5, 0), key2);
@@ -1808,7 +1799,7 @@ public class WalletTest extends TestWithWallet {
         assertEquals(2, wallet.getTransactions(true).size());
 
         // Now try to the spend the output.
-        ECKey k3 = new ECKey();
+        ECKey k3 = ECKey.random();
         Coin v3 = valueOf(0, 25);
         Transaction t3 = new Transaction();
         t3.addOutput(v3, k3.toAddress(ScriptType.P2PKH, TESTNET));
@@ -1872,7 +1863,7 @@ public class WalletTest extends TestWithWallet {
         KeyCrypter keyCrypter = encryptedWallet.getKeyCrypter();
         AesKey aesKey = keyCrypter.deriveKey(PASSWORD1);
 
-        assertEquals(EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
+        assertEquals(KeyCrypter.EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
         assertTrue(encryptedWallet.checkPassword(PASSWORD1));
         assertTrue(encryptedWallet.checkAESKey(aesKey));
         assertFalse(encryptedWallet.checkPassword(WRONG_PASSWORD));
@@ -1914,7 +1905,7 @@ public class WalletTest extends TestWithWallet {
         AesKey wrongAesKey = keyCrypter.deriveKey(WRONG_PASSWORD);
 
         // Check the wallet is currently encrypted
-        assertEquals("Wallet is not an encrypted wallet", EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
+        assertEquals("Wallet is not an encrypted wallet", KeyCrypter.EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
         assertFalse(encryptedWallet.checkAESKey(wrongAesKey));
 
         // Check that the wrong password does not decrypt the wallet.
@@ -1961,7 +1952,7 @@ public class WalletTest extends TestWithWallet {
         AesKey aesKey = keyCrypter.deriveKey(PASSWORD1);
 
         // Check the wallet is currently encrypted
-        assertEquals("Wallet is not an encrypted wallet", EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
+        assertEquals("Wallet is not an encrypted wallet", KeyCrypter.EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
 
         // Decrypt wallet.
         assertNotNull("The keyCrypter is missing but should not be", keyCrypter);
@@ -1980,7 +1971,7 @@ public class WalletTest extends TestWithWallet {
         // Encrypt wallet.
         encryptedWallet.encrypt(keyCrypter, aesKey);
 
-        assertEquals("Wallet is not an encrypted wallet", EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
+        assertEquals("Wallet is not an encrypted wallet", KeyCrypter.EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
 
         // Try encrypting it again
         try {
@@ -1989,7 +1980,7 @@ public class WalletTest extends TestWithWallet {
         } catch (IllegalStateException e) {
             // expected
         }
-        assertEquals("Wallet is not an encrypted wallet", EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
+        assertEquals("Wallet is not an encrypted wallet", KeyCrypter.EncryptionType.ENCRYPTED_SCRYPT_AES, encryptedWallet.getEncryptionType());
     }
 
     @Test(expected = KeyCrypterException.class)
@@ -1997,7 +1988,7 @@ public class WalletTest extends TestWithWallet {
         Wallet encryptedWallet = Wallet.createDeterministic(TESTNET, ScriptType.P2PKH);
         encryptedWallet.encrypt(PASSWORD1);
 
-        ECKey key1 = new ECKey();
+        ECKey key1 = ECKey.random();
         encryptedWallet.importKey(key1);
     }
 
@@ -2007,7 +1998,7 @@ public class WalletTest extends TestWithWallet {
         encryptedWallet.encrypt(PASSWORD1);
         KeyCrypter keyCrypter = encryptedWallet.getKeyCrypter();
 
-        ECKey key1 = new ECKey();
+        ECKey key1 = ECKey.random();
         key1 = key1.encrypt(keyCrypter, keyCrypter.deriveKey("PASSWORD!"));
         wallet.importKey(key1);
     }
@@ -2022,7 +2013,7 @@ public class WalletTest extends TestWithWallet {
         // Try added an ECKey that was encrypted with a differenct ScryptParameters (i.e. a non-homogenous key).
         // This is not allowed as the ScryptParameters is stored at the Wallet level.
         KeyCrypter keyCrypterDifferent = new KeyCrypterScrypt();
-        ECKey ecKeyDifferent = new ECKey();
+        ECKey ecKeyDifferent = ECKey.random();
         ecKeyDifferent = ecKeyDifferent.encrypt(keyCrypterDifferent, aesKey);
         encryptedWallet.importKey(ecKeyDifferent);
     }
@@ -2031,10 +2022,11 @@ public class WalletTest extends TestWithWallet {
     public void importAndEncrypt() throws InsufficientMoneyException {
         Wallet encryptedWallet = Wallet.createDeterministic(TESTNET, ScriptType.P2PKH);
         encryptedWallet.encrypt(PASSWORD1);
-        final ECKey key = new ECKey();
+
+        final ECKey key = ECKey.random();
         encryptedWallet.importKeysAndEncrypt(Collections.singletonList(key), PASSWORD1);
         assertEquals(1, encryptedWallet.getImportedKeys().size());
-        assertEquals(key.getPubKeyPoint(), encryptedWallet.getImportedKeys().get(0).getPubKeyPoint());
+        assertEquals(key.getW(), encryptedWallet.getImportedKeys().get(0).getW());
         sendMoneyToWallet(encryptedWallet, AbstractBlockChain.NewBlockType.BEST_CHAIN, Coin.COIN, key.toAddress(ScriptType.P2PKH, TESTNET));
         assertEquals(Coin.COIN, encryptedWallet.getBalance());
         SendRequest req = SendRequest.emptyWallet(OTHER_ADDRESS);
@@ -2193,7 +2185,7 @@ public class WalletTest extends TestWithWallet {
 
     @Test
     public void sendRequestP2PKTest() {
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
         SendRequest req = SendRequest.to(key, SATOSHI.multiply(12));
         assertArrayEquals(key.getPubKey(),
                 ScriptPattern.extractKeyFromP2PK(req.tx.getOutput(0).getScriptPubKey()));
@@ -2237,10 +2229,10 @@ public class WalletTest extends TestWithWallet {
         Transaction txCoin = sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN, COIN);
         assertEquals(COIN.add(CENT), wallet.getBalance());
 
-        assertTrue(txCent.getOutput(0).isMine(wallet));
+        assertTrue(wallet.isMine(txCent.getOutput(0)));
         assertTrue(txCent.getOutput(0).isAvailableForSpending());
         assertEquals(199, txCent.getConfidence().getDepthInBlocks());
-        assertTrue(txCoin.getOutput(0).isMine(wallet));
+        assertTrue(wallet.isMine(txCoin.getOutput(0)));
         assertTrue(txCoin.getOutput(0).isAvailableForSpending());
         assertEquals(1, txCoin.getConfidence().getDepthInBlocks());
         // txCent has higher coin*depth than txCoin...
@@ -2252,10 +2244,10 @@ public class WalletTest extends TestWithWallet {
         assertEquals(CENT, spend1.getInput(0).getValue());
 
         sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN);
-        assertTrue(txCent.getOutput(0).isMine(wallet));
+        assertTrue(wallet.isMine(txCent.getOutput(0)));
         assertTrue(txCent.getOutput(0).isAvailableForSpending());
         assertEquals(200, txCent.getConfidence().getDepthInBlocks());
-        assertTrue(txCoin.getOutput(0).isMine(wallet));
+        assertTrue(wallet.isMine(txCoin.getOutput(0)));
         assertTrue(txCoin.getOutput(0).isAvailableForSpending());
         assertEquals(2, txCoin.getConfidence().getDepthInBlocks());
         // Now txCent and txCoin have exactly the same coin*depth...
@@ -2267,10 +2259,10 @@ public class WalletTest extends TestWithWallet {
         assertEquals(COIN, spend2.getInput(0).getValue());
 
         sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN);
-        assertTrue(txCent.getOutput(0).isMine(wallet));
+        assertTrue(wallet.isMine(txCent.getOutput(0)));
         assertTrue(txCent.getOutput(0).isAvailableForSpending());
         assertEquals(201, txCent.getConfidence().getDepthInBlocks());
-        assertTrue(txCoin.getOutput(0).isMine(wallet));
+        assertTrue(wallet.isMine(txCoin.getOutput(0)));
         assertTrue(txCoin.getOutput(0).isAvailableForSpending());
         assertEquals(3, txCoin.getConfidence().getDepthInBlocks());
         // Now txCent has lower coin*depth than txCoin...
@@ -2292,8 +2284,8 @@ public class WalletTest extends TestWithWallet {
         SendRequest request15 = SendRequest.to(OTHER_ADDRESS, CENT);
         for (int i = 0; i < 29; i++)
             request15.tx.addOutput(CENT, OTHER_ADDRESS);
-        assertTrue(request15.tx.serialize().length > 1000);
-        request15.feePerKb = Transaction.DEFAULT_TX_FEE;
+        assertTrue(request15.tx.messageSize() > 1000);
+        request15.feePerKb = TEST_TX_FEE_RATE;
         request15.ensureMinRequiredFee = true;
         wallet.completeTx(request15);
         assertEquals(Coin.valueOf(121300), request15.tx.getFee());
@@ -2309,7 +2301,7 @@ public class WalletTest extends TestWithWallet {
         request16.ensureMinRequiredFee = true;
         for (int i = 0; i < 29; i++)
             request16.tx.addOutput(CENT, OTHER_ADDRESS);
-        assertTrue(request16.tx.serialize().length > 1000);
+        assertTrue(request16.tx.messageSize() > 1000);
         wallet.completeTx(request16);
         // Just the reference fee should be added if feePerKb == 0
         // Hardcoded tx length because actual length may vary depending on actual signature length
@@ -2325,20 +2317,20 @@ public class WalletTest extends TestWithWallet {
         for (int i = 0; i < 22; i++)
             request17.tx.addOutput(CENT, OTHER_ADDRESS);
         request17.tx.addOutput(new TransactionOutput(request17.tx, CENT, new byte[15]));
-        request17.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request17.feePerKb = TEST_TX_FEE_RATE;
         request17.ensureMinRequiredFee = true;
         wallet.completeTx(request17);
         assertEquals(Coin.valueOf(99900), request17.tx.getFee());
         assertEquals(1, request17.tx.getInputs().size());
         // Calculate its max length to make sure it is indeed 999
-        int theoreticalMaxLength17 = request17.tx.serialize().length + myKey.getPubKey().length + 75;
+        int theoreticalMaxLength17 = request17.tx.messageSize() + myKey.getPubKey().length + 75;
         for (TransactionInput in : request17.tx.getInputs())
             theoreticalMaxLength17 -= in.getScriptBytes().length;
         assertEquals(999, theoreticalMaxLength17);
         Transaction spend17 = request17.tx;
         {
             // Its actual size must be between 996 and 999 (inclusive) as signatures have a 3-byte size range (almost always)
-            final int length = spend17.serialize().length;
+            final int length = spend17.messageSize();
             assertTrue(Integer.toString(length), length >= 996 && length <= 999);
         }
         // Now check that it got a fee of 1 since its max size is 999 (1kb).
@@ -2352,20 +2344,20 @@ public class WalletTest extends TestWithWallet {
         for (int i = 0; i < 22; i++)
             request18.tx.addOutput(CENT, OTHER_ADDRESS);
         request18.tx.addOutput(new TransactionOutput(request18.tx, CENT, new byte[17]));
-        request18.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request18.feePerKb = TEST_TX_FEE_RATE;
         request18.ensureMinRequiredFee = true;
         wallet.completeTx(request18);
         assertEquals(Coin.valueOf(100100), request18.tx.getFee());
         assertEquals(1, request18.tx.getInputs().size());
         // Calculate its max length to make sure it is indeed 1001
         Transaction spend18 = request18.tx;
-        int theoreticalMaxLength18 = spend18.serialize().length + myKey.getPubKey().length + 75;
+        int theoreticalMaxLength18 = spend18.messageSize() + myKey.getPubKey().length + 75;
         for (TransactionInput in : spend18.getInputs())
             theoreticalMaxLength18 -= in.getScriptBytes().length;
         assertEquals(1001, theoreticalMaxLength18);
         // Its actual size must be between 998 and 1000 (inclusive) as signatures have a 3-byte size range (almost always)
-        assertTrue(spend18.serialize().length >= 998);
-        assertTrue(spend18.serialize().length <= 1001);
+        assertTrue(spend18.messageSize() >= 998);
+        assertTrue(spend18.messageSize() <= 1001);
         // Now check that it did get a fee since its max size is 1000
         assertEquals(25, spend18.getOutputs().size());
         // We optimize for priority, so the output selected should be the largest one
@@ -2386,7 +2378,7 @@ public class WalletTest extends TestWithWallet {
         // Now reset request19 and give it a fee per kb
         request19.tx.clearInputs();
         request19 = SendRequest.forTx(request19.tx);
-        request19.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request19.feePerKb = TEST_TX_FEE_RATE;
         request19.shuffleOutputs = false;
         wallet.completeTx(request19);
         assertEquals(Coin.valueOf(374200), request19.tx.getFee());
@@ -2407,7 +2399,7 @@ public class WalletTest extends TestWithWallet {
         // Now reset request19 and give it a fee per kb
         request20.tx.clearInputs();
         request20 = SendRequest.forTx(request20.tx);
-        request20.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request20.feePerKb = TEST_TX_FEE_RATE;
         wallet.completeTx(request20);
         // 4kb tx.
         assertEquals(Coin.valueOf(374200), request20.tx.getFee());
@@ -2446,7 +2438,7 @@ public class WalletTest extends TestWithWallet {
         // Now reset request25 and give it a fee per kb
         request25.tx.clearInputs();
         request25 = SendRequest.forTx(request25.tx);
-        request25.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request25.feePerKb = TEST_TX_FEE_RATE;
         request25.shuffleOutputs = false;
         wallet.completeTx(request25);
         assertEquals(Coin.valueOf(279000), request25.tx.getFee());
@@ -2472,7 +2464,7 @@ public class WalletTest extends TestWithWallet {
         Coin dustThresholdMinusOne = new TransactionOutput(null, Coin.COIN, OTHER_ADDRESS).getMinNonDustValue().subtract(SATOSHI);
         request26.tx.addOutput(CENT.subtract(fee.add(dustThresholdMinusOne)),
                 OTHER_ADDRESS);
-        assertTrue(request26.tx.serialize().length > 1000);
+        assertTrue(request26.tx.messageSize() > 1000);
         request26.feePerKb = SATOSHI;
         request26.ensureMinRequiredFee = true;
         wallet.completeTx(request26);
@@ -2491,7 +2483,7 @@ public class WalletTest extends TestWithWallet {
         // Simplest recipientPaysFees use case
         Coin valueToSend = CENT.divide(2);
         SendRequest request = SendRequest.to(OTHER_ADDRESS, valueToSend);
-        request.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request.feePerKb = TEST_TX_FEE_RATE;
         request.ensureMinRequiredFee = true;
         request.recipientsPayFees = true;
         request.shuffleOutputs = false;
@@ -2509,7 +2501,7 @@ public class WalletTest extends TestWithWallet {
         // Fee is split between the 2 outputs
         SendRequest request2 = SendRequest.to(OTHER_ADDRESS, valueToSend);
         request2.tx.addOutput(valueToSend, OTHER_ADDRESS);
-        request2.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request2.feePerKb = TEST_TX_FEE_RATE;
         request2.ensureMinRequiredFee = true;
         request2.recipientsPayFees = true;
         request2.shuffleOutputs = false;
@@ -2529,7 +2521,7 @@ public class WalletTest extends TestWithWallet {
         SendRequest request3 = SendRequest.to(OTHER_ADDRESS, valueToSend);
         request3.tx.addOutput(valueToSend, OTHER_ADDRESS);
         request3.tx.addOutput(valueToSend, OTHER_ADDRESS);
-        request3.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request3.feePerKb = TEST_TX_FEE_RATE;
         request3.ensureMinRequiredFee = true;
         request3.recipientsPayFees = true;
         request3.shuffleOutputs = false;
@@ -2550,11 +2542,11 @@ public class WalletTest extends TestWithWallet {
 
         // Output when subtracted fee is dust
         // Hardcoded tx length because actual length may vary depending on actual signature length
-        Coin fee4 = Transaction.DEFAULT_TX_FEE.multiply(227).divide(1000);
+        Coin fee4 = TEST_TX_FEE_RATE.multiply(227).divide(1000);
         Coin dustThreshold = new TransactionOutput(null, Coin.COIN, OTHER_ADDRESS).getMinNonDustValue();
         valueToSend = fee4.add(dustThreshold).subtract(SATOSHI);
         SendRequest request4 = SendRequest.to(OTHER_ADDRESS, valueToSend);
-        request4.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request4.feePerKb = TEST_TX_FEE_RATE;
         request4.ensureMinRequiredFee = true;
         request4.recipientsPayFees = true;
         request4.shuffleOutputs = false;
@@ -2566,11 +2558,11 @@ public class WalletTest extends TestWithWallet {
 
         // Change is dust, so it is incremented to min non dust value. First output value is reduced to compensate.
         // Hardcoded tx length because actual length may vary depending on actual signature length
-        Coin fee5 = Transaction.DEFAULT_TX_FEE.multiply(261).divide(1000);
+        Coin fee5 = TEST_TX_FEE_RATE.multiply(261).divide(1000);
         valueToSend = COIN.divide(2).subtract(Coin.MICROCOIN);
         SendRequest request5 = SendRequest.to(OTHER_ADDRESS, valueToSend);
         request5.tx.addOutput(valueToSend, OTHER_ADDRESS);
-        request5.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request5.feePerKb = TEST_TX_FEE_RATE;
         request5.ensureMinRequiredFee = true;
         request5.recipientsPayFees = true;
         request5.shuffleOutputs = false;
@@ -2590,12 +2582,12 @@ public class WalletTest extends TestWithWallet {
         // Change is dust, so it is incremented to min non dust value. First output value is about to be reduced to
         // compensate, but after subtracting some satoshis, first output is dust.
         // Hardcoded tx length because actual length may vary depending on actual signature length
-        Coin fee6 = Transaction.DEFAULT_TX_FEE.multiply(261).divide(1000);
+        Coin fee6 = TEST_TX_FEE_RATE.multiply(261).divide(1000);
         Coin valueToSend1 = fee6.divide(2).add(dustThreshold).add(Coin.MICROCOIN);
         Coin valueToSend2 = COIN.subtract(valueToSend1).subtract(Coin.MICROCOIN.multiply(2));
         SendRequest request6 = SendRequest.to(OTHER_ADDRESS, valueToSend1);
         request6.tx.addOutput(valueToSend2, OTHER_ADDRESS);
-        request6.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request6.feePerKb = TEST_TX_FEE_RATE;
         request6.ensureMinRequiredFee = true;
         request6.recipientsPayFees = true;
         request6.shuffleOutputs = false;
@@ -2609,13 +2601,13 @@ public class WalletTest extends TestWithWallet {
     @Test
     public void transactionGetFeeTest() throws Exception {
         // Prepare wallet to spend
-        StoredBlock block = new StoredBlock(makeSolvedTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
+        StoredBlock block = new StoredBlock(FakeTxBuilder.makeTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
         Transaction tx = createFakeTx(TESTNET, COIN, myAddress);
         wallet.receiveFromBlock(tx, block, AbstractBlockChain.NewBlockType.BEST_CHAIN, 0);
 
         // Create a transaction
         SendRequest request = SendRequest.to(OTHER_ADDRESS, CENT);
-        request.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request.feePerKb = TEST_TX_FEE_RATE;
         wallet.completeTx(request);
         assertEquals(Coin.valueOf(22700), request.tx.getFee());
     }
@@ -2626,13 +2618,13 @@ public class WalletTest extends TestWithWallet {
         Address mySegwitAddress = mySegwitWallet.freshReceiveAddress(ScriptType.P2WPKH);
 
         // Prepare wallet to spend
-        StoredBlock block = new StoredBlock(makeSolvedTestBlock(blockStore, OTHER_SEGWIT_ADDRESS), BigInteger.ONE, 1);
+        StoredBlock block = new StoredBlock(FakeTxBuilder.makeTestBlock(blockStore, OTHER_SEGWIT_ADDRESS), BigInteger.ONE, 1);
         Transaction tx = createFakeTx(TESTNET, COIN, mySegwitAddress);
         mySegwitWallet.receiveFromBlock(tx, block, AbstractBlockChain.NewBlockType.BEST_CHAIN, 0);
 
         // Create a transaction
         SendRequest request = SendRequest.to(OTHER_SEGWIT_ADDRESS, CENT);
-        request.feePerKb = Transaction.DEFAULT_TX_FEE;
+        request.feePerKb = TEST_TX_FEE_RATE;
         mySegwitWallet.completeTx(request);
 
         // Fee test, absolute and per virtual kilobyte
@@ -2641,19 +2633,19 @@ public class WalletTest extends TestWithWallet {
         Coin feePerVkb = fee.multiply(1000).divide(vsize);
         assertEquals(Coin.valueOf(14100), fee);
         // due to shorter than expected signature encoding, in rare cases we overpay a little
-        Coin overpaidFee = Transaction.DEFAULT_TX_FEE.add(valueOf(714));
-        assertTrue(feePerVkb.toString(),feePerVkb.equals(Transaction.DEFAULT_TX_FEE) || feePerVkb.equals(overpaidFee));
+        Coin overpaidFee = TEST_TX_FEE_RATE.add(valueOf(714));
+        assertTrue(feePerVkb.toString(),feePerVkb.equals(TEST_TX_FEE_RATE) || feePerVkb.equals(overpaidFee));
     }
 
     @Test
-    public void lowerThanDefaultFee() throws InsufficientMoneyException {
-        int feeFactor = 200;
+    public void lowerThanDefaultFeeRate() throws InsufficientMoneyException {
+        int feeFactor = 10;
         Coin fee = Transaction.DEFAULT_TX_FEE.divide(feeFactor);
         receiveATransactionAmount(wallet, myAddress, Coin.COIN);
         SendRequest req = SendRequest.to(myAddress, Coin.CENT);
         req.feePerKb = fee;
         wallet.completeTx(req);
-        assertEquals(Coin.valueOf(22700).divide(feeFactor), req.tx.getFee());
+        assertEquals(Coin.valueOf(2_270).divide(feeFactor), req.tx.getFee());
         wallet.commitTx(req.tx);
         SendRequest emptyReq = SendRequest.emptyWallet(myAddress);
         emptyReq.feePerKb = fee;
@@ -2667,21 +2659,21 @@ public class WalletTest extends TestWithWallet {
     }
 
     @Test
-    public void higherThanDefaultFee() throws InsufficientMoneyException {
+    public void higherThanDefaultFeeRate() throws InsufficientMoneyException {
         int feeFactor = 10;
-        Coin fee = Transaction.DEFAULT_TX_FEE.multiply(feeFactor);
+        Coin fee = Transaction.DEFAULT_TX_FEE_RATE.multiply(feeFactor);
         receiveATransactionAmount(wallet, myAddress, Coin.COIN);
         SendRequest req = SendRequest.to(myAddress, Coin.CENT);
         req.feePerKb = fee;
         wallet.completeTx(req);
-        assertEquals(Coin.valueOf(22700).multiply(feeFactor), req.tx.getFee());
+        assertEquals(Coin.valueOf(2_270).multiply(feeFactor), req.tx.getFee());
         wallet.commitTx(req.tx);
         SendRequest emptyReq = SendRequest.emptyWallet(myAddress);
         emptyReq.feePerKb = fee;
         emptyReq.emptyWallet = true;
         emptyReq.allowUnconfirmed();
         wallet.completeTx(emptyReq);
-        assertEquals(Coin.valueOf(342000), emptyReq.tx.getFee());
+        assertEquals(Coin.valueOf(3_420).multiply(feeFactor), emptyReq.tx.getFee());
         wallet.commitTx(emptyReq.tx);
     }
 
@@ -2690,7 +2682,7 @@ public class WalletTest extends TestWithWallet {
         // Tests calling completeTx with a SendRequest that already has a few inputs in it
 
         // Generate a few outputs to us
-        StoredBlock block = new StoredBlock(makeSolvedTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
+        StoredBlock block = new StoredBlock(FakeTxBuilder.makeTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
         Transaction tx1 = createFakeTx(TESTNET, COIN, myAddress);
         wallet.receiveFromBlock(tx1, block, AbstractBlockChain.NewBlockType.BEST_CHAIN, 0);
         Transaction tx2 = createFakeTx(TESTNET, COIN, myAddress);
@@ -2718,12 +2710,12 @@ public class WalletTest extends TestWithWallet {
         assertEquals(1, request2.tx.getOutputs().size());
         assertEquals(CENT, request2.tx.getOutput(0).getValue());
         // Make sure it was properly signed
-        request2.tx.getInput(0).getScriptSig().correctlySpends(
-                request2.tx, 0, null, null, tx3.getOutput(0).getScriptPubKey(), Script.ALL_VERIFY_FLAGS);
+        ScriptExecution.correctlySpends(request2.tx.getInput(0).getScriptSig(),
+                request2.tx, 0, null, null, tx3.getOutput(0).getScriptPubKey(), ScriptExecution.ALL_VERIFY_FLAGS);
 
         // However, if there is no connected output, we connect it
         SendRequest request3 = SendRequest.to(OTHER_ADDRESS, CENT);
-        request3.tx.addInput(new TransactionInput(request3.tx, new byte[] {}, new TransactionOutPoint(0, tx3.getTxId())));
+        request3.tx.addInput(new TransactionInput(request3.tx, new byte[] {}, TransactionOutPoint.of(tx3.getTxId(), 0)));
         // Now completeTx will find the matching UTXO from the wallet and add its value to the unconnected input
         request3.shuffleOutputs = false;
         wallet.completeTx(request3);
@@ -2748,13 +2740,13 @@ public class WalletTest extends TestWithWallet {
         // Test calling completeTx with a SendRequest that has an unconnected input (i.e. an input with an unconnected outpoint)
 
         // Generate an output to us
-        StoredBlock block = new StoredBlock(makeSolvedTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
+        StoredBlock block = new StoredBlock(FakeTxBuilder.makeTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
         Transaction tx = createFakeTx(TESTNET, COIN, myAddress);
         wallet.receiveFromBlock(tx, block, AbstractBlockChain.NewBlockType.BEST_CHAIN, 0);
 
         // SendRequest using that output as an unconnected input
         SendRequest request = SendRequest.to(OTHER_ADDRESS, COIN);
-        request.tx.addInput(new TransactionInput(request.tx, new byte[] {}, new TransactionOutPoint(0, tx.getTxId())));
+        request.tx.addInput(new TransactionInput(request.tx, new byte[] {}, TransactionOutPoint.of(tx.getTxId(), 0)));
 
         // Complete the transaction
         wallet.completeTx(request);
@@ -2798,7 +2790,7 @@ public class WalletTest extends TestWithWallet {
     @Test
     public void testEmptyRandomWallet() throws Exception {
         // Add a random set of outputs
-        StoredBlock block = new StoredBlock(makeSolvedTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
+        StoredBlock block = new StoredBlock(FakeTxBuilder.makeTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
         Random rng = new Random();
         for (int i = 0; i < rng.nextInt(100) + 1; i++) {
             Transaction tx = createFakeTx(TESTNET, Coin.valueOf(rng.nextInt((int) COIN.value)), myAddress);
@@ -2813,7 +2805,7 @@ public class WalletTest extends TestWithWallet {
     @Test
     public void testEmptyWallet() throws Exception {
         // Add exactly 0.01
-        StoredBlock block = new StoredBlock(makeSolvedTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
+        StoredBlock block = new StoredBlock(FakeTxBuilder.makeTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 1);
         Transaction tx = createFakeTx(TESTNET, CENT, myAddress);
         wallet.receiveFromBlock(tx, block, AbstractBlockChain.NewBlockType.BEST_CHAIN, 0);
         SendRequest request = SendRequest.emptyWallet(OTHER_ADDRESS);
@@ -2825,7 +2817,7 @@ public class WalletTest extends TestWithWallet {
 
         // Add 1 confirmed cent and 1 unconfirmed cent. Verify only one cent is emptied because of the coin selection
         // policies that are in use by default.
-        block = new StoredBlock(makeSolvedTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 2);
+        block = new StoredBlock(FakeTxBuilder.makeTestBlock(blockStore, OTHER_ADDRESS), BigInteger.ONE, 2);
         tx = createFakeTx(TESTNET, CENT, myAddress);
         wallet.receiveFromBlock(tx, block, AbstractBlockChain.NewBlockType.BEST_CHAIN, 0);
         tx = createFakeTx(TESTNET, CENT, myAddress);
@@ -2838,7 +2830,7 @@ public class WalletTest extends TestWithWallet {
         assertEquals(CENT, request.tx.getOutput(0).getValue());
 
         // Add an unsendable value
-        block = new StoredBlock(block.getHeader().createNextBlock(OTHER_ADDRESS), BigInteger.ONE, 3);
+        block = new StoredBlock(TestBlocks.createNextBlock(block.getHeader(), OTHER_ADDRESS), BigInteger.ONE, 3);
         Coin dustThresholdMinusOne = new TransactionOutput(null, Coin.COIN, OTHER_ADDRESS).getMinNonDustValue().subtract(SATOSHI);
         tx = createFakeTx(TESTNET, dustThresholdMinusOne, myAddress);
         wallet.receiveFromBlock(tx, block, AbstractBlockChain.NewBlockType.BEST_CHAIN, 0);
@@ -2880,9 +2872,9 @@ public class WalletTest extends TestWithWallet {
         // Watch out for wallet-initiated broadcasts.
         MockTransactionBroadcaster broadcaster = new MockTransactionBroadcaster(wallet);
         // Send three cents to two different random keys, then add a key and mark the initial keys as compromised.
-        ECKey key1 = new ECKey();
+        ECKey key1 = ECKey.random();
         key1.setCreationTime(TimeUtils.currentTime().minusSeconds(86400 * 2));
-        ECKey key2 = new ECKey();
+        ECKey key2 = ECKey.random();
         key2.setCreationTime(TimeUtils.currentTime().minusSeconds(86400));
         wallet.importKey(key1);
         wallet.importKey(key2);
@@ -2901,9 +2893,9 @@ public class WalletTest extends TestWithWallet {
 
         Transaction tx = broadcaster.waitForTransactionAndSucceed();
         final Coin THREE_CENTS = CENT.add(CENT).add(CENT);
-        assertEquals(Coin.valueOf(49100), tx.getFee());
-        assertEquals(THREE_CENTS, tx.getValueSentFromMe(wallet));
-        assertEquals(THREE_CENTS.subtract(tx.getFee()), tx.getValueSentToMe(wallet));
+        assertEquals(Coin.valueOf(4910), tx.getFee());
+        assertEquals(THREE_CENTS, wallet.getValueSentFromMe(tx));
+        assertEquals(THREE_CENTS.subtract(tx.getFee()), wallet.getValueSentToMe(tx));
         // TX sends to one of our addresses (for now we ignore married wallets).
         final Address toAddress = tx.getOutput(0).getScriptPubKey().getToAddress(TESTNET);
         final ECKey rotatingToKey = wallet.findKeyFromPubKeyHash(toAddress.getHash(), toAddress.getOutputScriptType());
@@ -2925,11 +2917,11 @@ public class WalletTest extends TestWithWallet {
         assertNotNull(wallet.findKeyFromPubKeyHash(tx.getOutput(0).getScriptPubKey().getPubKeyHash(),
                 toAddress.getOutputScriptType()));
         log.info("Unexpected thing: {}", tx);
-        assertEquals(Coin.valueOf(19300), tx.getFee());
+        assertEquals(Coin.valueOf(1930), tx.getFee());
         assertEquals(1, tx.getInputs().size());
         assertEquals(1, tx.getOutputs().size());
-        assertEquals(CENT, tx.getValueSentFromMe(wallet));
-        assertEquals(CENT.subtract(tx.getFee()), tx.getValueSentToMe(wallet));
+        assertEquals(CENT, wallet.getValueSentFromMe(tx));
+        assertEquals(CENT.subtract(tx.getFee()), wallet.getValueSentToMe(tx));
 
         assertEquals(Transaction.Purpose.KEY_ROTATION, tx.getPurpose());
 
@@ -2958,7 +2950,7 @@ public class WalletTest extends TestWithWallet {
         int numIssuedExternal = activeKeyChain.getIssuedExternalKeys();
         DeterministicKey rootKey = wallet.getActiveKeyChain().getRootKey();
         DeterministicKey watchingKey = activeKeyChain.getWatchingKey();
-        HDPath accountPath = activeKeyChain.getAccountPath();
+        HDPath.HDFullPath accountPath = activeKeyChain.accountFullPath();
         ScriptType outputScriptType = activeKeyChain.getOutputScriptType();
 
         Protos.Wallet protos = new WalletProtobufSerializer().walletToProto(wallet);
@@ -2971,7 +2963,7 @@ public class WalletTest extends TestWithWallet {
         assertEquals(numIssuedExternal, roundTrippedActiveKeyChain.getIssuedExternalKeys());
         assertEquals(rootKey, roundTrippedWallet.getActiveKeyChain().getRootKey());
         assertEquals(watchingKey, roundTrippedActiveKeyChain.getWatchingKey());
-        assertEquals(accountPath, roundTrippedActiveKeyChain.getAccountPath());
+        assertEquals(accountPath, roundTrippedActiveKeyChain.accountFullPath());
         assertEquals(outputScriptType, roundTrippedActiveKeyChain.getOutputScriptType());
         return roundTrippedWallet;
     }
@@ -3002,7 +2994,9 @@ public class WalletTest extends TestWithWallet {
         wallet.importKey(wallet.freshReceiveKey());
     }
 
-    //@Test   //- this test is slow, disable for now.
+    // this test is slow, disable for now.
+    @Test
+    @Ignore
     public void fragmentedReKeying() {
         // Send lots of small coins and check the fee is correct.
         ECKey key = wallet.freshReceiveKey();
@@ -3022,8 +3016,8 @@ public class WalletTest extends TestWithWallet {
         wallet.doMaintenance(null, true);
 
         Transaction tx = broadcaster.waitForTransactionAndSucceed();
-        final Coin valueSentToMe = tx.getValueSentToMe(wallet);
-        Coin fee = tx.getValueSentFromMe(wallet).subtract(valueSentToMe);
+        final Coin valueSentToMe = wallet.getValueSentToMe(tx);
+        Coin fee = wallet.getValueSentFromMe(tx).subtract(valueSentToMe);
         assertEquals(Coin.valueOf(900000), fee);
         assertEquals(KeyTimeCoinSelector.MAX_SIMULTANEOUS_INPUTS, tx.getInputs().size());
         assertEquals(Coin.valueOf(599100000), valueSentToMe);
@@ -3052,9 +3046,11 @@ public class WalletTest extends TestWithWallet {
         SendRequest req = SendRequest.emptyWallet(OTHER_ADDRESS);
         wallet.completeTx(req);
         // Delete the sigs
-        for (TransactionInput input : req.tx.getInputs())
-            input.clearScriptBytes();
-        Wallet watching = Wallet.fromWatchingKey(TESTNET, wallet.getWatchingKey().dropParent().dropPrivateBytes(),
+        for (int i = 0; i < req.tx.getInputs().size(); i++) {
+            TransactionInput input = req.tx.getInput(i).withoutScriptBytes();
+            req.tx.replaceInput(i, input);
+        }
+        Wallet watching = Wallet.fromWatchingKey(TESTNET, wallet.getWatchingKey().withoutParent().withoutPrivateKey(),
                 ScriptType.P2PKH);
         watching.freshReceiveKey();
         watching.completeTx(SendRequest.forTx(req.tx));
@@ -3063,7 +3059,7 @@ public class WalletTest extends TestWithWallet {
     @SuppressWarnings("ConstantConditions")
     public void completeTxPartiallySigned(Wallet.MissingSigsMode missSigMode, byte[] expectedSig) throws Exception {
         // Check the wallet will write dummy scriptSigs for inputs that we have only pubkeys for without the privkey.
-        ECKey priv = new ECKey();
+        ECKey priv = ECKey.random();
         ECKey pub = ECKey.fromPublicOnly(priv);
         wallet.importKey(pub);
         ECKey priv2 = wallet.freshReceiveKey();
@@ -3082,12 +3078,12 @@ public class WalletTest extends TestWithWallet {
         for (int i = 0; i < req.tx.getInputs().size(); i++) {
             TransactionInput input = req.tx.getInput(i);
             if (input.getConnectedOutput().getParentTransaction().equals(t1)) {
-                assertArrayEquals(expectedSig, input.getScriptSig().chunks().get(0).data);
+                assertArrayEquals(expectedSig, input.getScriptSig().chunks().get(0).pushData());
             } else if (input.getConnectedOutput().getParentTransaction().equals(t2)) {
-                assertArrayEquals(expectedSig, input.getScriptSig().chunks().get(0).data);
+                assertArrayEquals(expectedSig, input.getScriptSig().chunks().get(0).pushData());
             } else if (input.getConnectedOutput().getParentTransaction().equals(t3)) {
-                input.getScriptSig().correctlySpends(
-                        req.tx, i, null, null, t3.getOutput(0).getScriptPubKey(), Script.ALL_VERIFY_FLAGS);
+                ScriptExecution.correctlySpends(input.getScriptSig(),
+                        req.tx, i, null, null, t3.getOutput(0).getScriptPubKey(), ScriptExecution.ALL_VERIFY_FLAGS);
             }
         }
         assertTrue(TransactionSignature.isEncodingCanonical(dummySig));
@@ -3388,7 +3384,7 @@ public class WalletTest extends TestWithWallet {
         Wallet wallet = new Wallet(TESTNET, kcg);
 
         // Set up one key from each chain.
-        ECKey importedKey = new ECKey();
+        ECKey importedKey = ECKey.random();
         wallet.importKey(importedKey);
         ECKey p2pkhKey = p2pkhChain.getKey(KeyPurpose.RECEIVE_FUNDS);
         ECKey p2wpkhKey = p2wpkhChain.getKey(KeyPurpose.RECEIVE_FUNDS);
@@ -3456,21 +3452,23 @@ public class WalletTest extends TestWithWallet {
 
         // Wallet1 sign input 0
         TransactionInput inputW1 = sendReq.tx.getInput(0);
-        ECKey sigKey1 = inputW1.getOutpoint().getConnectedKey(wallet1);
+        ECKey sigKey1 = wallet1.getConnectedKey(inputW1.getOutpoint());
         Script scriptCode1 = ScriptBuilder.createP2PKHOutputScript(sigKey1);
         TransactionSignature txSig1 = sendReq.tx.calculateWitnessSignature(0, sigKey1, scriptCode1,
                 inputW1.getValue(), Transaction.SigHash.ALL, false);
-        inputW1.setScriptSig(ScriptBuilder.createEmpty());
-        inputW1.setWitness(TransactionWitness.redeemP2WPKH(txSig1, sigKey1));
+        inputW1 = inputW1.withScriptSig(ScriptBuilder.createEmpty());
+        inputW1 = inputW1.withWitness(TransactionWitness.redeemP2WPKH(txSig1, sigKey1));
+        sendReq.tx.replaceInput(0, inputW1);
 
         // Wallet2 sign input 1
         TransactionInput inputW2 = sendReq.tx.getInput(1);
-        ECKey sigKey2 = inputW2.getOutpoint().getConnectedKey(wallet2);
+        ECKey sigKey2 = wallet2.getConnectedKey(inputW2.getOutpoint());
         Script scriptCode2 = ScriptBuilder.createP2PKHOutputScript(sigKey2);
         TransactionSignature txSig2 = sendReq.tx.calculateWitnessSignature(0, sigKey2, scriptCode2,
                 inputW2.getValue(), Transaction.SigHash.ALL, false);
-        inputW2.setScriptSig(ScriptBuilder.createEmpty());
-        inputW2.setWitness(TransactionWitness.redeemP2WPKH(txSig2, sigKey2));
+        inputW2 = inputW2.withScriptSig(ScriptBuilder.createEmpty());
+        inputW2 = inputW2.withWitness(TransactionWitness.redeemP2WPKH(txSig2, sigKey2));
+        sendReq.tx.replaceInput(1, inputW2);
 
         wallet1.commitTx(sendReq.tx);
         wallet2.commitTx(sendReq.tx);
@@ -3511,12 +3509,12 @@ public class WalletTest extends TestWithWallet {
         Wallet wallet6 = Wallet.fromSeed(TESTNET, DeterministicSeed.ofEntropy(new byte[20], ""), ScriptType.P2WPKH, HDPath.BIP44_PARENT);
         assertEquals(TESTNET, wallet6.network());
 
-        HDPath accountPath = KeyChainGroupStructure.BIP43.accountPathFor(ScriptType.P2WPKH, TESTNET);
+        HDPath.HDPartialPath accountPath = KeyChainGroupStructure.BIP43.accountPathFor(ScriptType.P2WPKH, TESTNET);
         DeterministicKeyChain keyChain = DeterministicKeyChain.builder()
                 .random(new SecureRandom())
                 .accountPath(accountPath)
                 .build();
-        DeterministicKey watchingKey = keyChain.getWatchingKey().dropPrivateBytes().dropParent();
+        DeterministicKey watchingKey = keyChain.getWatchingKey().withoutPrivateKey().withoutParent();
 
         Wallet wallet7 = Wallet.fromWatchingKey(TESTNET, watchingKey, ScriptType.P2WPKH);
         assertEquals(TESTNET, wallet7.network());
@@ -3531,5 +3529,32 @@ public class WalletTest extends TestWithWallet {
 
         Wallet wallet10 = Wallet.fromWatchingKeyB58(TESTNET, watchingKeyb58, Instant.ofEpochSecond(1415282801));
         assertEquals(TESTNET, wallet10.network());
+    }
+
+    @Test
+    public void utxoProviderDoesNotReceivePrivateKeys() {
+        Wallet wallet = Wallet.createDeterministic(BitcoinNetwork.TESTNET, ScriptType.P2WPKH);
+        wallet.importKey(ECKey.random());
+        wallet.freshReceiveKey();
+        AtomicBoolean receivedPrivateKey = new AtomicBoolean(false);
+        wallet.setUTXOProviderInternal(new UTXOProvider() {
+            @Override
+            public Network network() {
+                return BitcoinNetwork.TESTNET;
+            }
+
+            @Override
+            public List<UTXO> getOpenTransactionOutputs(List<ECKey> keys) {
+                receivedPrivateKey.set(keys.stream().anyMatch(ECKey::hasPrivKey));
+                return Collections.emptyList();
+            }
+
+            @Override
+            public int getChainHeadHeight() {
+                return 0;
+            }
+        });
+        wallet.calculateAllSpendCandidates(false, false);
+        assertFalse("UTXO providers only need public keys", receivedPrivateKey.get());
     }
 }

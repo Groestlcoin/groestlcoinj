@@ -25,11 +25,12 @@ import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.base.internal.InternalUtils;
 import org.bitcoinj.script.Script;
 import org.bitcoinj.script.ScriptException;
+import org.bitcoinj.script.ScriptExecution;
 import org.bitcoinj.wallet.DefaultRiskAnalysis;
 import org.bitcoinj.wallet.KeyBag;
 import org.bitcoinj.wallet.RedeemData;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.lang.ref.WeakReference;
 import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
@@ -70,16 +71,16 @@ public class TransactionInput {
     // Magic outpoint index that indicates the input is in fact unconnected.
     private static final long UNCONNECTED = 0xFFFFFFFFL;
 
-    @Nullable protected Transaction parent;
+    @Nullable private Transaction parent;
 
     // Allows for altering transactions after they were broadcast. Values below NO_SEQUENCE-1 mean it can be altered.
-    private long sequence;
+    private final long sequence;
     // Data needed to connect to the output of the transaction we're gathering coins from.
     private TransactionOutPoint outpoint;
     // The "script bytes" might not actually be a script. In coinbase transactions where new coins are minted there
     // is no input transaction, so instead the scriptBytes contains some extra stuff (like a rollover nonce) that we
     // don't care about much. The bytes are turned into a Script object (cached below) on demand via a getter.
-    private byte[] scriptBytes;
+    private final byte[] scriptBytes;
     // The Script object obtained from parsing scriptBytes. Only filled in on demand and if the transaction is not
     // coinbase.
     private WeakReference<Script> scriptSig;
@@ -87,7 +88,7 @@ public class TransactionInput {
     @Nullable
     private Coin value;
 
-    private TransactionWitness witness;
+    private final TransactionWitness witness;
 
     /**
      * Creates an input that connects to nothing - used only in creation of coinbase transactions.
@@ -124,35 +125,52 @@ public class TransactionInput {
     }
 
     public TransactionInput(@Nullable Transaction parentTransaction, byte[] scriptBytes,
+                            TransactionOutPoint outpoint, long sequence) {
+        this(parentTransaction, scriptBytes, outpoint, sequence, null);
+    }
+
+    public TransactionInput(@Nullable Transaction parentTransaction, byte[] scriptBytes,
                             TransactionOutPoint outpoint, @Nullable Coin value) {
         this(parentTransaction, scriptBytes, outpoint, NO_SEQUENCE, value);
     }
 
-    private TransactionInput(@Nullable Transaction parentTransaction, byte[] scriptBytes,
-                            TransactionOutPoint outpoint, long sequence, @Nullable Coin value) {
+    /** internal use only */
+    private TransactionInput(@Nullable Transaction parentTransaction, byte[] scriptBytes, TransactionOutPoint outpoint,
+                             long sequence, @Nullable Coin value) {
+        this(parentTransaction, null, scriptBytes, outpoint, sequence, value, null);
+    }
+
+    /** internal use only */
+    public TransactionInput(@Nullable Transaction parentTransaction, byte[] scriptBytes, TransactionOutPoint outpoint,
+                            long sequence, @Nullable Coin value, @Nullable TransactionWitness witness) {
+        this(parentTransaction, null, scriptBytes, outpoint, sequence, value, witness);
+    }
+
+    private TransactionInput(@Nullable Transaction parentTransaction, @Nullable Script scriptSig, byte[] scriptBytes,
+                            TransactionOutPoint outpoint, long sequence, @Nullable Coin value,
+                            @Nullable TransactionWitness witness) {
         checkArgument(value == null || value.signum() >= 0, () -> "value out of range: " + value);
-        this.scriptBytes = scriptBytes;
-        this.outpoint = outpoint;
+        parent = parentTransaction;
+        this.scriptSig = scriptSig != null ? new WeakReference<>(scriptSig) : null;
+        this.scriptBytes = Objects.requireNonNull(scriptBytes);
+        this.outpoint = Objects.requireNonNull(outpoint);
         this.sequence = sequence;
         this.value = value;
-        setParent(parentTransaction);
+        this.witness = witness;
     }
 
     /**
      * Creates an UNSIGNED input that links to the given output
      */
     TransactionInput(Transaction parentTransaction, TransactionOutput output) {
-        super();
-        long outputIndex = output.getIndex();
-        if(output.getParentTransaction() != null ) {
-            outpoint = new TransactionOutPoint(outputIndex, output.getParentTransaction());
-        } else {
-            outpoint = new TransactionOutPoint(output);
-        }
-        scriptBytes = EMPTY_ARRAY;
-        sequence = NO_SEQUENCE;
-        setParent(parentTransaction);
-        this.value = output.getValue();
+        this(parentTransaction,
+                null, EMPTY_ARRAY,
+                output.getParentTransaction() != null ?
+                        TransactionOutPoint.from(output.getParentTransaction(), output.getIndex()) :
+                        TransactionOutPoint.from(output),
+                NO_SEQUENCE,
+                output.getValue(),
+                null);
     }
 
     /**
@@ -174,7 +192,7 @@ public class TransactionInput {
      * @throws BufferOverflowException if the input doesn't fit the remaining buffer
      */
     public ByteBuffer write(ByteBuffer buf) throws BufferOverflowException {
-        buf.put(outpoint.serialize());
+        outpoint.write(buf);
         Buffers.writeLengthPrefixedBytes(buf, scriptBytes);
         ByteUtils.writeInt32LE(sequence, buf);
         return buf;
@@ -186,13 +204,7 @@ public class TransactionInput {
      * @return byte array containing the transaction input
      */
     public byte[] serialize() {
-        return write(ByteBuffer.allocate(getMessageSize())).array();
-    }
-
-    /** @deprecated use {@link #serialize()} */
-    @Deprecated
-    public byte[] bitcoinSerialize() {
-        return serialize();
+        return write(ByteBuffer.allocate(messageSize())).array();
     }
 
     /**
@@ -201,11 +213,10 @@ public class TransactionInput {
      *
      * @return size of the serialized message in bytes
      */
-    public int getMessageSize() {
-        int size = TransactionOutPoint.BYTES;
-        size += VarInt.sizeOf(scriptBytes.length) + scriptBytes.length;
-        size += 4; // sequence
-        return size;
+    public int messageSize() {
+        return TransactionOutPoint.BYTES +
+                Buffers.lengthPrefixedBytesSize(scriptBytes) +
+                4; // sequence
     }
 
     /**
@@ -231,11 +242,16 @@ public class TransactionInput {
         return script;
     }
 
-    /** Set the given program as the scriptSig that is supposed to satisfy the connected output script. */
-    public void setScriptSig(Script scriptSig) {
-        this.scriptSig = new WeakReference<>(Objects.requireNonNull(scriptSig));
-        // TODO: This should all be cleaned up so we have a consistent internal representation.
-        setScriptBytes(scriptSig.program());
+    /**
+     * Returns a clone of this input, with given scriptSig. The typical use case is transaction signing.
+     *
+     * @param scriptSig scriptSig for the clone
+     * @return clone of input, with given scriptSig
+     */
+    public TransactionInput withScriptSig(Script scriptSig) {
+        Objects.requireNonNull(scriptSig);
+        return new TransactionInput(this.parent, scriptSig, scriptSig.program(), this.outpoint, this.sequence,
+                this.value, this.witness);
     }
 
     /**
@@ -249,15 +265,22 @@ public class TransactionInput {
     }
 
     /**
+     * Returns a clone of this input, with a given sequence number.
+     * <p>
      * Sequence numbers allow participants in a multi-party transaction signing protocol to create new versions of the
      * transaction independently of each other. Newer versions of a transaction can replace an existing version that's
      * in nodes memory pools if the existing version is time locked. See the Contracts page on the Bitcoin wiki for
      * examples of how you can use this feature to build contract protocols.
+     *
+     * @param sequence sequence number for the clone
+     * @return clone of input, with given sequence number
      */
-    public void setSequenceNumber(long sequence) {
+    public TransactionInput withSequence(long sequence) {
         checkArgument(sequence >= 0 && sequence <= ByteUtils.MAX_UNSIGNED_INTEGER, () ->
                 "sequence out of range: " + sequence);
-        this.sequence = sequence;
+        Script scriptSig = this.scriptSig != null ? this.scriptSig.get() : null;
+        return new TransactionInput(this.parent, scriptSig, this.scriptBytes, this.outpoint, sequence, this.value,
+                this.witness);
     }
 
     /**
@@ -275,20 +298,29 @@ public class TransactionInput {
      * @return the scriptBytes
      */
     public byte[] getScriptBytes() {
-        return scriptBytes;
-    }
-
-    /** Clear input scripts, e.g. in preparation for signing. */
-    public void clearScriptBytes() {
-        setScriptBytes(TransactionInput.EMPTY_ARRAY);
+        return Arrays.copyOf(scriptBytes, scriptBytes.length);
     }
 
     /**
-     * @param scriptBytes the scriptBytes to set
+     * Returns a clone of this input, without script bytes. The typical use case is transaction signing.
+     *
+     * @return clone of input, without script bytes
      */
-    void setScriptBytes(byte[] scriptBytes) {
-        this.scriptSig = null;
-        this.scriptBytes = scriptBytes;
+    public TransactionInput withoutScriptBytes() {
+        return new TransactionInput(this.parent, null, TransactionInput.EMPTY_ARRAY, this.outpoint, this.sequence,
+                this.value, this.witness);
+    }
+
+    /**
+     * Returns a clone of this input, with given script bytes. The typical use case is transaction signing.
+     *
+     * @param scriptBytes script bytes for the clone
+     * @return clone of input, with given script bytes
+     */
+    public TransactionInput withScriptBytes(byte[] scriptBytes) {
+        Objects.requireNonNull(scriptBytes);
+        return new TransactionInput(this.parent, null, scriptBytes, this.outpoint, this.sequence, this.value,
+                this.witness);
     }
 
     /**
@@ -316,10 +348,27 @@ public class TransactionInput {
     }
 
     /**
-     * Set the transaction witness of an input.
+     * Returns a clone of this input, with a given witness. The typical use-case is transaction signing.
+     *
+     * @param witness witness for the clone
+     * @return clone of input, with given witness
      */
-    public void setWitness(TransactionWitness witness) {
-        this.witness = witness;
+    public TransactionInput withWitness(TransactionWitness witness) {
+        Objects.requireNonNull(witness);
+        Script scriptSig = this.scriptSig != null ? this.scriptSig.get() : null;
+        return new TransactionInput(this.parent, scriptSig, this.scriptBytes, this.outpoint, sequence, this.value,
+                witness);
+    }
+
+    /**
+     * Returns a clone of this input, without witness. The typical use-case is transaction signing.
+     *
+     * @return clone of input, without witness
+     */
+    public TransactionInput withoutWitness() {
+        Script scriptSig = this.scriptSig != null ? this.scriptSig.get() : null;
+        return new TransactionInput(this.parent, scriptSig, this.scriptBytes, this.outpoint, sequence, this.value,
+                null);
     }
 
     /**
@@ -344,21 +393,19 @@ public class TransactionInput {
      *
      * @return The TransactionOutput or null if the transactions map doesn't contain the referenced tx.
      */
+    @Deprecated
     @Nullable
     TransactionOutput getConnectedOutput(Map<Sha256Hash, Transaction> transactions) {
-        Transaction tx = transactions.get(outpoint.hash());
-        if (tx == null)
-            return null;
-        return tx.getOutput(outpoint);
+        return TransactionBag.getConnectedOutput(transactions, outpoint);
     }
 
     /**
-     * Alias for getOutpoint().getConnectedRedeemData(keyBag)
-     * @see TransactionOutPoint#getConnectedRedeemData(KeyBag)
+     * @deprecated Use {@link KeyBag#getConnectedRedeemData(TransactionInput)}
      */
+    @Deprecated
     @Nullable
     public RedeemData getConnectedRedeemData(KeyBag keyBag) throws ScriptException {
-        return getOutpoint().getConnectedRedeemData(keyBag);
+        return keyBag.getConnectedRedeemData(this);
     }
 
 
@@ -398,7 +445,7 @@ public class TransactionInput {
             return ConnectionResult.NO_SUCH_TX;
         TransactionOutput out = transaction.getOutput(outpoint);
         if (!out.isAvailableForSpending()) {
-            if (getParentTransaction().equals(outpoint.fromTx)) {
+            if (getParentTransaction().equals(outpoint.getFromTx())) {
                 // Already connected.
                 return ConnectionResult.SUCCESS;
             } else if (mode == ConnectMode.DISCONNECT_ON_CONFLICT) {
@@ -426,21 +473,15 @@ public class TransactionInput {
      * @return true if the disconnection took place, false if it was not connected.
      */
     public boolean disconnect() {
-        TransactionOutput connectedOutput;
-        if (outpoint.fromTx != null) {
-            // The outpoint is connected using a "standard" wallet, disconnect it.
-            connectedOutput = outpoint.fromTx.getOutput(outpoint);
-            outpoint = outpoint.disconnectTransaction();
-        } else if (outpoint.connectedOutput != null) {
-            // The outpoint is connected using a UTXO based wallet, disconnect it.
-            connectedOutput = outpoint.connectedOutput;
+        TransactionOutput connectedOutput = outpoint.getConnectedOutput();
+        if (connectedOutput != null) {
             outpoint = outpoint.disconnectOutput();
         } else {
             // The outpoint is not connected, do nothing.
             return false;
         }
 
-        if (connectedOutput != null && connectedOutput.getSpentBy() == this) {
+        if (connectedOutput.getSpentBy() == this) {
             // The outpoint was connected to an output, disconnect the output.
             connectedOutput.markAsUnspent();
             return true;
@@ -478,7 +519,7 @@ public class TransactionInput {
      * @throws VerificationException If the outpoint doesn't match the given output.
      */
     public void verify() throws VerificationException {
-        final Transaction fromTx = getOutpoint().fromTx;
+        final Transaction fromTx = getOutpoint().getFromTx();
         Objects.requireNonNull(fromTx, "Not connected");
         final TransactionOutput output = fromTx.getOutput(outpoint);
         verify(output);
@@ -500,8 +541,8 @@ public class TransactionInput {
                 throw new VerificationException("This input refers to a different output on the given tx.");
         }
         Script pubKey = output.getScriptPubKey();
-        getScriptSig().correctlySpends(getParentTransaction(), getIndex(), getWitness(), getValue(), pubKey,
-                Script.ALL_VERIFY_FLAGS);
+        ScriptExecution.correctlySpends(getScriptSig(), getParentTransaction(), getIndex(), getWitness(), getValue(), pubKey,
+                ScriptExecution.ALL_VERIFY_FLAGS);
     }
 
     /**
@@ -521,7 +562,7 @@ public class TransactionInput {
      */
     @Nullable
     public Transaction getConnectedTransaction() {
-        return getOutpoint().fromTx;
+        return getOutpoint().getFromTx();
     }
 
     /**

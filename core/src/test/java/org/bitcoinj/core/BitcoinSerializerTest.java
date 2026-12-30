@@ -17,7 +17,6 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.io.BaseEncoding;
 import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.params.MainNetParams;
@@ -25,10 +24,9 @@ import org.bitcoinj.params.TestNet3Params;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.OutputStream;
 import java.math.BigInteger;
 import java.net.InetAddress;
+import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.time.temporal.ChronoUnit;
@@ -41,11 +39,11 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 public class BitcoinSerializerTest {
-    private static final BaseEncoding HEX = BaseEncoding.base16().lowerCase();
     private static final NetworkParameters MAINNET = MainNetParams.get();
-    private static final byte[] ADDRESS_MESSAGE_BYTES = HEX.decode("f9beb4d46164647200000000000000001f000000" +
+    private static final byte[] ADDRESS_MESSAGE_BYTES = ByteUtils.parseHex("f9beb4d46164647200000000000000001f000000" +
             "863bc3aa01e215104d010000000000000000000000000000000000ffff0a000001208d");
-    private static final byte[] TRANSACTION_MESSAGE_BYTES = HEX.withSeparator(" ", 2).decode(
+
+    private static final byte[] TRANSACTION_MESSAGE_BYTES = ByteUtils.parseHex((
             "f9 be b4 d4 74 78 00 00  00 00 00 00 00 00 00 00" +
             "02 01 00 00 39 57 45 c3  01 00 00 00 01 6d bd db" +
             "08 5b 1d 8a f7 51 84 f0  bc 01 fa d5 8d 12 66 e9" +
@@ -63,7 +61,7 @@ public class BitcoinSerializerTest {
             "cd 1c be a6 e7 45 8a 7a  ba d5 12 a9 d9 ea 1a fb" +
             "22 5e 88 ac 80 fa e9 c7  00 00 00 00 19 76 a9 14" +
             "0e ab 5b ea 43 6a 04 84  cf ab 12 48 5e fd a0 b7" +
-            "8b 4e cc 52 88 ac 00 00  00 00");
+            "8b 4e cc 52 88 ac 00 00  00 00").replaceAll("\\s", ""));
 
     @Test
     public void testAddr() throws Exception {
@@ -113,7 +111,7 @@ public class BitcoinSerializerTest {
         transaction = (Transaction) serializer.deserialize(ByteBuffer.wrap(TRANSACTION_MESSAGE_BYTES));
         assertNotNull(transaction);
 
-        transaction.getInput(0).setSequenceNumber(1);
+        transaction.replaceInput(0, transaction.getInput(0).withSequence(1));
 
         bos = new ByteArrayOutputStream();
         serializer.serialize(transaction, bos);
@@ -130,7 +128,8 @@ public class BitcoinSerializerTest {
         transaction = (Transaction) serializer.deserialize(ByteBuffer.wrap(TRANSACTION_MESSAGE_BYTES));
         assertNotNull(transaction);
 
-        transaction.getInput(0).setSequenceNumber(transaction.getInputs().get(0).getSequenceNumber());
+        transaction.replaceInput(0,
+                transaction.getInput(0).withSequence(transaction.getInput(0).getSequenceNumber())); // no-op?
 
         bos = new ByteArrayOutputStream();
         serializer.serialize(transaction, bos);
@@ -154,7 +153,7 @@ public class BitcoinSerializerTest {
         // http://blockexplorer.com/b/1
         Block block = headersMessage.getBlockHeaders().get(0);
         assertEquals("23668c2a3bec619e043686da1f3e7a1ae8fa51e76d01f9b9c1ecce2c1e7fb928", block.getHashAsString());
-        assertNotNull(block.transactions);
+        // header-only block
         assertEquals("0e3e2357e806b6cdb1f70b54c3a3a17b6714ee1f0e68bebb44a74b1efd512098", ByteUtils.formatHex(block.getMerkleRoot().getBytes()));
 
         ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
@@ -234,9 +233,12 @@ public class BitcoinSerializerTest {
     public void testSerializeUnknownMessage() throws Exception {
         MessageSerializer serializer = MAINNET.getDefaultSerializer();
 
-        Message unknownMessage = new BaseMessage() {
+        Message unknownMessage = new Message() {
             @Override
-            protected void bitcoinSerializeToStream(OutputStream stream) {}
+            public int messageSize() { return 0; }
+
+            @Override
+            public ByteBuffer write(ByteBuffer buf) throws BufferOverflowException { return buf; }
         };
         ByteArrayOutputStream bos = new ByteArrayOutputStream(ADDRESS_MESSAGE_BYTES.length);
         serializer.serialize(unknownMessage, bos);

@@ -16,11 +16,10 @@
 
 package org.bitcoinj.walletfx.controls;
 
-import org.bitcoinj.base.exceptions.AddressFormatException;
-
 import javafx.scene.Node;
 import javafx.scene.control.TextField;
 import org.bitcoinj.base.AddressParser;
+import org.bitcoinj.base.exceptions.AddressFormatException;
 import org.bitcoinj.walletfx.utils.TextFieldValidator;
 
 /**
@@ -29,7 +28,7 @@ import org.bitcoinj.walletfx.utils.TextFieldValidator;
  */
 public class BitcoinAddressValidator {
     private final AddressParser parser;
-    private Node[] nodes;
+    private final Node[] nodes;
 
 
     public BitcoinAddressValidator(AddressParser parser, TextField field, Node... nodes) {

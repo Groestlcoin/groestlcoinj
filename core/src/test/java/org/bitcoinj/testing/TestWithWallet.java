@@ -31,13 +31,14 @@ import org.bitcoinj.core.Transaction;
 import org.bitcoinj.core.VerificationException;
 import org.bitcoinj.params.TestNet3Params;
 import org.bitcoinj.store.BlockStore;
+import org.bitcoinj.store.BlockStoreException;
 import org.bitcoinj.store.MemoryBlockStore;
 import org.bitcoinj.utils.BriefLogFormatter;
 import org.bitcoinj.wallet.KeyChainGroupStructure;
 import org.bitcoinj.wallet.Wallet;
 import org.junit.BeforeClass;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 
 import static org.bitcoinj.testing.FakeTxBuilder.createFakeBlock;
 import static org.bitcoinj.testing.FakeTxBuilder.createFakeTx;
@@ -46,9 +47,9 @@ import static org.bitcoinj.testing.FakeTxBuilder.createFakeTx;
 
 /**
  * A utility class that you can derive from in your unit tests. TestWithWallet sets up an empty wallet,
- * an in-memory block store and a block chain object. It also provides helper methods for filling the wallet
- * with money in whatever ways you wish. Note that for simplicity with amounts, this class sets the default
- * fee per kilobyte to zero in setUp.
+ * an in-memory block store and a {@link BlockChain}. It also provides helper methods for filling the wallet
+ * with money in whatever way you wish. Note that for simplicity with amounts, this class sets the default
+ * fee per kilobyte to zero.
  */
 public class TestWithWallet {
     protected static final NetworkParameters TESTNET_PARAMS = TestNet3Params.get();
@@ -64,7 +65,7 @@ public class TestWithWallet {
         TimeUtils.clearMockClock();
     }
 
-    public void setUp() throws Exception {
+    public TestWithWallet() throws BlockStoreException {
         BriefLogFormatter.init();
         Context.propagate(new Context(100, Coin.ZERO, false, true));
         wallet = Wallet.createDeterministic(BitcoinNetwork.TESTNET, ScriptType.P2PKH, KeyChainGroupStructure.BIP32);
@@ -72,9 +73,6 @@ public class TestWithWallet {
         myAddress = wallet.freshReceiveAddress(ScriptType.P2PKH);
         blockStore = new MemoryBlockStore(TESTNET_PARAMS.getGenesisBlock());
         chain = new BlockChain(BitcoinNetwork.TESTNET, wallet, blockStore);
-    }
-
-    public void tearDown() throws Exception {
     }
 
     @Nullable

@@ -19,11 +19,15 @@ import org.bitcoinj.base.Sha256Hash;
 import org.bouncycastle.crypto.digests.RIPEMD160Digest;
 import org.bouncycastle.jcajce.provider.digest.SHA3;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
+import java.security.InvalidKeyException;
+import java.security.NoSuchAlgorithmException;
 
 /**
- * Utilities for the crypto module (e.g. using Bouncy Castle)
+ * Utilities for the crypto module (e.g. wrapping built-in primitives and/or Bouncy Castle)
  */
 public class CryptoUtils {
     /**
@@ -50,15 +54,47 @@ public class CryptoUtils {
     }
 
     /**
-     * Calculate TOR Onion Checksum (used by PeerAddress)
+     * Generate a MAC using a <i>binary</i> key and data
+     * @param key The key in binary format
+     * @param data The message data to process
+     * @return The final result of the MAC operation
      */
-    public static byte[] onionChecksum(byte[] pubkey, byte version) {
-        if (pubkey.length != 32)
-            throw new IllegalArgumentException();
-        SHA3.Digest256 digest256 = new SHA3.Digest256();
-        digest256.update(".onion checksum".getBytes(StandardCharsets.US_ASCII));
-        digest256.update(pubkey);
-        digest256.update(version);
-        return Arrays.copyOf(digest256.digest(), 2);
+    public static byte[] hmacSha512(byte[] key, byte[] data) {
+        // HmacSHA512 is built-in on Java since at least Java 8 and Android since API Level 1
+        SecretKeySpec secretKeySpec = new SecretKeySpec(key, "HmacSHA512");
+        Mac mac;
+        try {
+            mac = Mac.getInstance("HmacSHA512");
+            mac.init(secretKeySpec);
+        } catch (NoSuchAlgorithmException | InvalidKeyException e) {
+            throw new RuntimeException(e);
+        }
+        return mac.doFinal(data);
+    }
+
+    /**
+     * Generate a MAC using a {@link String} tag and data. For example, this is used in our BIP-32
+     * implementation with a tag {@code String} of {@code "Bitcoin seed"}. The {@link Charset} parameter
+     * is typically {@link StandardCharsets#US_ASCII}.
+     * @param tag The tag
+     * @param charset The {@link Charset} to be used to encode the tag {@code String}
+     * @param data The message data to process
+     * @return The final result of the MAC operation
+     */
+    public static byte[] hmacSha512(String tag, Charset charset, byte[] data) {
+        return hmacSha512(tag.getBytes(charset), data);
+    }
+
+    /**
+     * Calculate a SHA3-256 digest. Suitable for TOR Onion checksums.
+     * @param inputs An ordered collection of inputs to be hashed
+     * @return A SHA3 256-bit hash
+     */
+    public static byte[] sha3Digest(byte[] ...inputs) {
+        SHA3.Digest256 digest = new SHA3.Digest256();
+        for (byte[] input : inputs) {
+            digest.update(input);
+        }
+        return digest.digest();
     }
 }

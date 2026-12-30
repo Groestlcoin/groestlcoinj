@@ -27,7 +27,7 @@ import org.bitcoinj.crypto.KeyCrypter;
 import org.bitcoinj.crypto.MnemonicCode;
 import org.bitcoinj.crypto.MnemonicException;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -51,7 +51,7 @@ public class DeterministicSeed implements EncryptableItem {
     public static final int DEFAULT_SEED_ENTROPY_BITS = 128;
     public static final int MAX_SEED_ENTROPY_BITS = 512;
 
-    @Nullable private final byte[] seed;
+    private final byte @Nullable [] seed;
     @Nullable private final List<String> mnemonicCode; // only one of mnemonicCode/encryptedMnemonicCode will be set
     @Nullable private final EncryptedData encryptedMnemonicCode;
     @Nullable private final EncryptedData encryptedSeed;
@@ -66,7 +66,7 @@ public class DeterministicSeed implements EncryptableItem {
      * @param creationTime when the seed was originally created
      */
     public static DeterministicSeed ofMnemonic(String mnemonicCode, String passphrase, Instant creationTime) {
-        return new DeterministicSeed(mnemonicCode, null, passphrase, Objects.requireNonNull(creationTime));
+        return new DeterministicSeed(seedFromMnemonic(splitMnemonicCode(mnemonicCode), passphrase), splitMnemonicCode(mnemonicCode), Objects.requireNonNull(creationTime));
     }
 
     /**
@@ -76,7 +76,7 @@ public class DeterministicSeed implements EncryptableItem {
      * @param passphrase user supplied passphrase, or empty string if there is no passphrase
      */
     public static DeterministicSeed ofMnemonic(String mnemonicCode, String passphrase) {
-        return new DeterministicSeed(mnemonicCode, null, passphrase, null);
+        return new DeterministicSeed(seedFromMnemonic(splitMnemonicCode(mnemonicCode), passphrase), splitMnemonicCode(mnemonicCode), null);
     }
 
     /**
@@ -87,7 +87,7 @@ public class DeterministicSeed implements EncryptableItem {
      * @param creationTime when the seed was originally created
      */
     public static DeterministicSeed ofMnemonic(List<String> mnemonicCode, String passphrase, Instant creationTime) {
-        return new DeterministicSeed(mnemonicCode, null, passphrase, Objects.requireNonNull(creationTime));
+        return new DeterministicSeed(seedFromMnemonic(mnemonicCode, passphrase), mnemonicCode, Objects.requireNonNull(creationTime));
     }
 
     /**
@@ -97,7 +97,7 @@ public class DeterministicSeed implements EncryptableItem {
      * @param passphrase user supplied passphrase, or empty string if there is no passphrase
      */
     public static DeterministicSeed ofMnemonic(List<String> mnemonicCode, String passphrase) {
-        return new DeterministicSeed(mnemonicCode, null, passphrase, null);
+        return new DeterministicSeed(seedFromMnemonic(mnemonicCode, passphrase), mnemonicCode, null);
     }
 
     /**
@@ -108,7 +108,7 @@ public class DeterministicSeed implements EncryptableItem {
      * @param creationTime when the seed was originally created
      */
     public static DeterministicSeed ofEntropy(byte[] entropy, String passphrase, Instant creationTime) {
-        return new DeterministicSeed(entropy, passphrase, Objects.requireNonNull(creationTime));
+        return DeterministicSeed.ofEntropyInternal(entropy, passphrase, Objects.requireNonNull(creationTime));
     }
 
     /**
@@ -118,7 +118,15 @@ public class DeterministicSeed implements EncryptableItem {
      * @param passphrase user supplied passphrase, or empty string if there is no passphrase
      */
     public static DeterministicSeed ofEntropy(byte[] entropy, String passphrase) {
-        return new DeterministicSeed(entropy, passphrase, null);
+        return DeterministicSeed.ofEntropyInternal(entropy, passphrase, null);
+    }
+
+    private static DeterministicSeed ofEntropyInternal(byte[] entropy, String passphrase, @Nullable Instant creationTime) {
+        checkArgument(entropy.length * 8 >= DEFAULT_SEED_ENTROPY_BITS, () -> "entropy size too small");
+        Objects.requireNonNull(passphrase);
+        List<String> mnemonicCode = MnemonicCode.INSTANCE.toMnemonic(entropy);
+        byte[] seed = MnemonicCode.toSeed(mnemonicCode, passphrase);
+        return new DeterministicSeed(seed, mnemonicCode, creationTime);
     }
 
     /**
@@ -129,24 +137,20 @@ public class DeterministicSeed implements EncryptableItem {
      * @param passphrase user supplied passphrase, or empty string if there is no passphrase
      */
     public static DeterministicSeed ofRandom(SecureRandom random, int bits, String passphrase) {
-        return new DeterministicSeed(random, bits, passphrase);
+        return DeterministicSeed.ofEntropyInternal(getEntropy(random, bits), Objects.requireNonNull(passphrase), TimeUtils.currentTime().truncatedTo(ChronoUnit.SECONDS));
     }
 
-    /**
-     * Internal use only – will be restricted to private in a future release.
-     * Use {@link #ofMnemonic(String, String, Instant)} or {@link #ofMnemonic(String, String)}  instead.
-     */
-    DeterministicSeed(String mnemonicString, byte[] seed, String passphrase, @Nullable Instant creationTime) {
-        this(decodeMnemonicCode(mnemonicString), seed, passphrase, creationTime);
+    // For use in DeteministicKeyChain.fromProtobuf() only
+    static DeterministicSeed fromProtobuf(String mnemonicString, byte @Nullable [] seed, String passphrase, @Nullable Instant creationTime) {
+        return new DeterministicSeed(optionalSeedFromMnemonic(splitMnemonicCode(mnemonicString), passphrase, seed), splitMnemonicCode(mnemonicString), creationTime);
     }
 
-    /** @deprecated use {@link #ofMnemonic(String, String, Instant)} or {@link #ofMnemonic(String, String)} */
-    @Deprecated
-    public DeterministicSeed(String mnemonicString, byte[] seed, String passphrase, long creationTimeSecs) {
-        this(mnemonicString, seed, passphrase, creationTimeSecs > 0 ? Instant.ofEpochSecond(creationTimeSecs) : null);
+    // For use in DeteministicKeyChain.fromProtobuf() only
+    static DeterministicSeed fromProtobufEncrypted(EncryptedData encryptedMnemonic, @Nullable EncryptedData encryptedSeed, @Nullable Instant creationTime) {
+        return new DeterministicSeed(encryptedMnemonic, encryptedSeed, creationTime);
     }
 
-    /** Internal use only. */
+    // Canonical constructor: both seed and mnemonic sentence are present
     private DeterministicSeed(byte[] seed, List<String> mnemonic, @Nullable Instant creationTime) {
         this.seed = Objects.requireNonNull(seed);
         this.mnemonicCode = Objects.requireNonNull(mnemonic);
@@ -155,8 +159,8 @@ public class DeterministicSeed implements EncryptableItem {
         this.creationTime = creationTime;
     }
 
-    /** Internal use only – will be restricted to private in a future release. */
-    DeterministicSeed(EncryptedData encryptedMnemonic, @Nullable EncryptedData encryptedSeed, @Nullable Instant creationTime) {
+    // Canonical constructor: encrypted mnemonic sentence and optional encrypted seed
+    private DeterministicSeed(EncryptedData encryptedMnemonic, @Nullable EncryptedData encryptedSeed, @Nullable Instant creationTime) {
         this.seed = null;
         this.mnemonicCode = null;
         this.encryptedMnemonicCode = Objects.requireNonNull(encryptedMnemonic);
@@ -164,45 +168,13 @@ public class DeterministicSeed implements EncryptableItem {
         this.creationTime = creationTime;
     }
 
-    /** @deprecated will be removed in a future release */
-    @Deprecated
-    public DeterministicSeed(EncryptedData encryptedMnemonic, @Nullable EncryptedData encryptedSeed, long creationTimeSecs) {
-        this(encryptedMnemonic, encryptedSeed, creationTimeSecs > 0 ? Instant.ofEpochSecond(creationTimeSecs) : null);
+    // If seed is null, generate seed from mnemonic and passphrase. Otherwise, return unmodified seed.
+    private static byte[] optionalSeedFromMnemonic(List<String> mnemonicCode, String passphrase, byte @Nullable [] seed) {
+        return seed != null ? seed : seedFromMnemonic(mnemonicCode, passphrase);
     }
 
-    /** Internal use only. */
-    private DeterministicSeed(List<String> mnemonicCode, @Nullable byte[] seed, String passphrase, @Nullable Instant creationTime) {
-        this((seed != null ? seed : MnemonicCode.toSeed(mnemonicCode, Objects.requireNonNull(passphrase))), mnemonicCode, creationTime);
-    }
-
-    /** @deprecated use {@link #ofMnemonic(List, String, Instant)} or {@link #ofMnemonic(List, String)} */
-    @Deprecated
-    public DeterministicSeed(List<String> mnemonicCode, @Nullable byte[] seed, String passphrase, long creationTimeSecs) {
-        this(mnemonicCode, seed, passphrase, creationTimeSecs > 0 ? Instant.ofEpochSecond(creationTimeSecs) : null);
-    }
-
-    /** @deprecated use {@link #ofRandom(SecureRandom, int, String)} */
-    @Deprecated
-    public DeterministicSeed(SecureRandom random, int bits, String passphrase) {
-        this(getEntropy(random, bits), Objects.requireNonNull(passphrase), TimeUtils.currentTime().truncatedTo(ChronoUnit.SECONDS));
-    }
-
-    /** Internal use only. */
-    private DeterministicSeed(byte[] entropy, String passphrase, @Nullable Instant creationTime) {
-        checkArgument(entropy.length * 8 >= DEFAULT_SEED_ENTROPY_BITS, () -> "entropy size too small");
-        Objects.requireNonNull(passphrase);
-
-        this.mnemonicCode = MnemonicCode.INSTANCE.toMnemonic(entropy);
-        this.seed = MnemonicCode.toSeed(mnemonicCode, passphrase);
-        this.encryptedMnemonicCode = null;
-        this.encryptedSeed = null;
-        this.creationTime = creationTime;
-    }
-
-    /** @deprecated use {@link #ofEntropy(byte[], String, Instant)} or {@link #ofEntropy(byte[], String)} */
-    @Deprecated
-    public DeterministicSeed(byte[] entropy, String passphrase, long creationTimeSecs) {
-        this(entropy, passphrase, creationTimeSecs > 0 ? Instant.ofEpochSecond(creationTimeSecs) : null);
+    private static byte[] seedFromMnemonic(List<String> mnemonicCode, String passphrase) {
+        return MnemonicCode.toSeed(mnemonicCode, Objects.requireNonNull(passphrase));
     }
 
     private static byte[] getEntropy(SecureRandom random, int bits) {
@@ -242,14 +214,12 @@ public class DeterministicSeed implements EncryptableItem {
         return seed != null ? ByteUtils.formatHex(seed) : null;
     }
 
-    @Nullable
     @Override
-    public byte[] getSecretBytes() {
+    public byte @Nullable [] getSecretBytes() {
         return getMnemonicAsBytes();
     }
 
-    @Nullable
-    public byte[] getSeedBytes() {
+    public byte @Nullable [] getSeedBytes() {
         return seed;
     }
 
@@ -260,8 +230,8 @@ public class DeterministicSeed implements EncryptableItem {
     }
 
     @Override
-    public Protos.Wallet.EncryptionType getEncryptionType() {
-        return Protos.Wallet.EncryptionType.ENCRYPTED_SCRYPT_AES;
+    public KeyCrypter.EncryptionType getEncryptionType() {
+        return KeyCrypter.EncryptionType.ENCRYPTED_SCRYPT_AES;
     }
 
     @Nullable
@@ -270,7 +240,7 @@ public class DeterministicSeed implements EncryptableItem {
     }
 
     @Override
-    public Optional<Instant> creationTime() {
+    public Optional<Instant> getCreationTime() {
         return Optional.ofNullable(creationTime);
     }
 
@@ -288,17 +258,6 @@ public class DeterministicSeed implements EncryptableItem {
      */
     public void clearCreationTime() {
         this.creationTime = null;
-    }
-
-    /** @deprecated use {@link #setCreationTime(Instant)} */
-    @Deprecated
-    public void setCreationTimeSeconds(long creationTimeSecs) {
-        if (creationTimeSecs > 0)
-            setCreationTime(Instant.ofEpochSecond(creationTimeSecs));
-        else if (creationTimeSecs == 0)
-            clearCreationTime();
-        else
-            throw new IllegalArgumentException("Cannot set creation time to negative value: " + creationTimeSecs);
     }
 
     public DeterministicSeed encrypt(KeyCrypter keyCrypter, AesKey aesKey) {
@@ -320,7 +279,7 @@ public class DeterministicSeed implements EncryptableItem {
         Objects.requireNonNull(encryptedMnemonicCode);
         List<String> mnemonic = decodeMnemonicCode(crypter.decrypt(encryptedMnemonicCode, aesKey));
         byte[] seed = encryptedSeed == null ? null : crypter.decrypt(encryptedSeed, aesKey);
-        return new DeterministicSeed(mnemonic, seed, passphrase, creationTime);
+        return new DeterministicSeed(optionalSeedFromMnemonic(mnemonic, passphrase, seed), mnemonic, creationTime);
     }
 
     @Override
@@ -365,11 +324,13 @@ public class DeterministicSeed implements EncryptableItem {
         return mnemonicCode != null ? InternalUtils.SPACE_JOINER.join(mnemonicCode) : null;
     }
 
+    // decode to String from byte[]
     private static List<String> decodeMnemonicCode(byte[] mnemonicCode) {
-        return decodeMnemonicCode(new String(mnemonicCode, StandardCharsets.UTF_8));
+        return splitMnemonicCode(new String(mnemonicCode, StandardCharsets.UTF_8));
     }
 
-    private static List<String> decodeMnemonicCode(String mnemonicCode) {
+    // Split mnemonic code into List<String>
+    private static List<String> splitMnemonicCode(String mnemonicCode) {
         return InternalUtils.WHITESPACE_SPLITTER.splitToList(mnemonicCode);
     }
 }

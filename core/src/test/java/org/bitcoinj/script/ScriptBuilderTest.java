@@ -16,15 +16,47 @@
 
 package org.bitcoinj.script;
 
+import org.bitcoinj.base.Address;
+import org.bitcoinj.base.AddressParser;
+import org.bitcoinj.base.LegacyAddress;
+import org.bitcoinj.base.SegwitAddress;
+import org.bitcoinj.base.internal.ByteUtils;
+import org.bitcoinj.test.support.AddressData;
+
 import org.junit.Test;
 
+import static org.bitcoinj.base.BitcoinNetwork.MAINNET;
+import static org.bitcoinj.base.BitcoinNetwork.REGTEST;
+import static org.bitcoinj.base.BitcoinNetwork.TESTNET;
+import static org.bitcoinj.script.ScriptOpCodes.OP_0;
 import static org.bitcoinj.script.ScriptOpCodes.OP_FALSE;
 import static org.bitcoinj.script.ScriptOpCodes.OP_TRUE;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 public class ScriptBuilderTest {
+
+    @Test
+    public void emptyPushData() {
+        Script script = new ScriptBuilder().data(new byte[0]).build();
+        ScriptChunk chunk = script.chunks().get(0);
+        assertEquals(OP_0, chunk.opcode);
+        assertNotNull(chunk.data);
+        assertEquals(0, chunk.data.length);
+
+        byte[] serialized = script.program();
+        assertArrayEquals(new byte[] {
+                0x00         // Pushed data
+        }, serialized);
+
+        Script parsedScript = Script.parse(script.program());
+        ScriptChunk parsedChunk = parsedScript.chunks().get(0);
+        assertEquals(OP_0, parsedChunk.opcode);
+        assertNotNull(parsedChunk.data);
+        assertEquals(0, parsedChunk.data.length);
+    }
 
     @Test
     public void testNumber() {
@@ -102,9 +134,8 @@ public class ScriptBuilderTest {
         ScriptBuilder builder = new ScriptBuilder();
         // Numbers greater than 16 must be encoded with PUSHDATA
         builder.number(15).number(16).number(17);
-        builder.number(0, 17).number(1, 16).number(2, 15);
         Script script = builder.build();
-        assertEquals("PUSHDATA(1)[11] 16 15 15 16 PUSHDATA(1)[11]", script.toString());
+        assertEquals("15 16 PUSHDATA(1)[11]", script.toString());
     }
 
     @Test
@@ -119,5 +150,93 @@ public class ScriptBuilderTest {
         byte[] expected = new byte[] { OP_FALSE };
         byte[] s = new ScriptBuilder().opFalse().build().program();
         assertArrayEquals(expected, s);
+    }
+
+    @Test
+    public void p2shAddressTest() {
+        // Test that we can convert a redeem script to an address
+        byte[] redeemScriptHex = ByteUtils.parseHex("2ac4b0b501117cc8119c5797b519538d4942e90e");
+        LegacyAddress c = LegacyAddress.fromScriptHash(MAINNET,
+                ScriptPattern.extractHashFromP2SH(ScriptBuilder.createP2SHOutputScript(redeemScriptHex)));
+        assertEquals("35b9vsyH1KoFT5a5KtrKusaCcPLkh4FHmu", c.toString());
+    }
+
+    @Test
+    public void example_p2wpkh_mainnet() {
+        String bech32 = "grs1qw508d6qejxtdg4y5r3zarvary0c5xw7k3k4sj5";
+
+        SegwitAddress address = SegwitAddress.fromBech32(bech32, MAINNET);
+
+        assertEquals("0014751e76e8199196d454941c45d1b3a323f1433bd6",
+                ByteUtils.formatHex(ScriptBuilder.createOutputScript(address).program()));
+    }
+
+    @Test
+    public void example_p2wsh_mainnet() {
+        String bech32 = "grs1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qhrkhr4";
+
+        SegwitAddress address = SegwitAddress.fromBech32(bech32, MAINNET);
+
+        assertEquals("00201863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262",
+                ByteUtils.formatHex(ScriptBuilder.createOutputScript(address).program()));
+    }
+
+    @Test
+    public void example_p2wpkh_testnet() {
+        String bech32 = "tgrs1qy2lg7uqh56q6trvl2eh6qmrlxpzysank09q2xs";
+
+        SegwitAddress address = SegwitAddress.fromBech32(bech32, TESTNET);
+
+        assertEquals("001422be8f7017a681a58d9f566fa06c7f3044487676",
+                ByteUtils.formatHex(ScriptBuilder.createOutputScript(address).program()));
+    }
+
+    @Test
+    public void example_p2wpkh_regtest() {
+        String bcrt1_bech32 = "grsrt1qspfueag7fvty7m8htuzare3xs898zvh3fr8z65";
+
+        SegwitAddress address = SegwitAddress.fromBech32(bcrt1_bech32, REGTEST);
+
+        assertEquals("00148053ccf51e4b164f6cf75f05d1e62681ca7132f1",
+                ByteUtils.formatHex(ScriptBuilder.createOutputScript(address).program()));
+    }
+
+    @Test
+    public void example_p2wpkh_regtest_any_network() {
+        AddressParser addressParser = AddressParser.getDefault();
+
+        String bcrt1_bech32 = "grsrt1qspfueag7fvty7m8htuzare3xs898zvh3fr8z65";
+
+        Address address = addressParser.parseAddress(bcrt1_bech32);
+
+        assertEquals("00148053ccf51e4b164f6cf75f05d1e62681ca7132f1",
+                ByteUtils.formatHex(ScriptBuilder.createOutputScript(address).program()));
+    }
+
+    @Test
+    public void example_p2wsh_testnet() {
+        String bech32 = "tgrs1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3quvjfuq";
+
+        SegwitAddress address = SegwitAddress.fromBech32(bech32, TESTNET);
+
+        assertEquals("00201863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262",
+                ByteUtils.formatHex(ScriptBuilder.createOutputScript(address).program()));
+    }
+
+    @Test
+    public void validAddresses() {
+        AddressParser addressParser = AddressParser.getDefault();
+
+        for (AddressData valid : AddressData.VALID_ADDRESSES) {
+            SegwitAddress address = (SegwitAddress) addressParser.parseAddress(valid.address);
+
+            assertEquals(valid.expectedScriptPubKey,
+                    ByteUtils.formatHex(ScriptBuilder.createOutputScript(address).program()));
+            if (valid.expectedWitnessVersion == 0) {
+                Script expectedScriptPubKey = Script.parse(ByteUtils.parseHex(valid.expectedScriptPubKey));
+                assertEquals(address, SegwitAddress.fromHash(valid.expectedNetwork,
+                        ScriptPattern.extractHashFromP2WH(expectedScriptPubKey)));
+            }
+        }
     }
 }

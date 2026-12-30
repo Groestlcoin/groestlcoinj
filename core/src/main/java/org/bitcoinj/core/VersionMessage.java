@@ -1,5 +1,5 @@
 /*
- * Copyright 2011 Google Inc.
+ * Copyright by the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,20 +16,17 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.net.InetAddresses;
-import org.bitcoinj.base.VarInt;
 import org.bitcoinj.base.internal.Buffers;
 import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.base.internal.ByteUtils;
 
-import javax.annotation.Nullable;
-import java.io.IOException;
-import java.io.OutputStream;
+import org.jspecify.annotations.Nullable;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
+import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
@@ -48,12 +45,28 @@ import static org.bitcoinj.base.internal.Preconditions.check;
  * 
  * <p>Instances of this class are not safe for use by multiple threads.</p>
  */
-public class VersionMessage extends BaseMessage {
+public class VersionMessage implements Message {
 
     /** The version of this library release, as a string. */
-    public static final String BITCOINJ_VERSION = "0.17-alpha2";
+    public static final String BITCOINJ_VERSION = "0.18-SNAPSHOT";
     /** The value that is prepended to the subVer field of this application. */
     public static final String LIBRARY_SUBVER = "/groestlcoinj:" + BITCOINJ_VERSION + "/";
+
+    /** @deprecated use {@link Services#NODE_NETWORK} */
+    @Deprecated
+    public static final int NODE_NETWORK = 1 << 0;
+    /** @deprecated use {@link Services#NODE_BLOOM} */
+    @Deprecated
+    public static final int NODE_BLOOM = 1 << 2;
+    /** @deprecated use {@link Services#NODE_WITNESS} */
+    @Deprecated
+    public static final int NODE_WITNESS = 1 << 3;
+    /** @deprecated use {@link Services#NODE_NETWORK_LIMITED} */
+    @Deprecated
+    public static final int NODE_NETWORK_LIMITED = 1 << 10;
+    /** @deprecated use {@link Services#NODE_BITCOIN_CASH} */
+    @Deprecated
+    public static final int NODE_BITCOIN_CASH = 1 << 5;
 
     /**
      * The version number of the protocol spoken.
@@ -90,7 +103,8 @@ public class VersionMessage extends BaseMessage {
      */
     public boolean relayTxesBeforeFilter;
 
-    private static final int NETADDR_BYTES = Services.BYTES + /* IPv6 */  16 + /* port */ Short.BYTES;
+    private static final int IPV6_ADDR_BYTES = 16; // 128 bits
+    private static final int NETADDR_BYTES = Services.BYTES + /* IPv6 */ IPV6_ADDR_BYTES + /* port */ Short.BYTES;
 
     /**
      * Deserialize this message from a given payload.
@@ -106,7 +120,7 @@ public class VersionMessage extends BaseMessage {
         Services localServices = Services.read(payload);
         Instant time = Instant.ofEpochSecond(ByteUtils.readInt64(payload));
         Services receivingServices = Services.read(payload);
-        InetAddress receivingInetAddress = PeerAddress.getByAddress(Buffers.readBytes(payload, 16));
+        InetAddress receivingInetAddress = PeerAddress.getByAddress(Buffers.readBytes(payload, IPV6_ADDR_BYTES));
         int receivingPort = ByteUtils.readUint16BE(payload);
         InetSocketAddress receivingAddr = new InetSocketAddress(receivingInetAddress, receivingPort);
         Buffers.skipBytes(payload, NETADDR_BYTES); // addr_from
@@ -136,12 +150,19 @@ public class VersionMessage extends BaseMessage {
         this.clientVersion = ProtocolVersion.CURRENT.intValue();
         this.localServices = Services.none();
         this.time = TimeUtils.currentTime().truncatedTo(ChronoUnit.SECONDS);
-        InetAddress localhost = InetAddresses.forString("127.0.0.1");
         this.receivingServices = Services.none();
-        this.receivingAddr = new InetSocketAddress(localhost, params.getPort());
+        this.receivingAddr = new InetSocketAddress(getLocalhostAddr(), params.getPort());
         this.subVer = LIBRARY_SUBVER;
         this.bestHeight = bestHeight;
         this.relayTxesBeforeFilter = true;
+    }
+
+    private InetAddress getLocalhostAddr() {
+        try {
+            return InetAddress.getByAddress(new byte[] {127, 0, 0, 1});
+        } catch (UnknownHostException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private VersionMessage(int clientVersion, Services localServices, Instant time, Services receivingServices,
@@ -176,26 +197,39 @@ public class VersionMessage extends BaseMessage {
     }
 
     @Override
-    public void bitcoinSerializeToStream(OutputStream buf) throws IOException {
+    public int messageSize() {
+        return Integer.BYTES + // clientVersion
+                Services.BYTES + // localServices
+                Long.BYTES + // time
+                Services.BYTES + // receivingServices
+                IPV6_ADDR_BYTES + 2 + // receivingAddr
+                NETADDR_BYTES +
+                4 + 4 + // local host nonce
+                Buffers.lengthPrefixedStringSize(subVer) +
+                4 + // height
+                1; // relayTxesBeforeFilter
+    }
+
+    @Override
+    public ByteBuffer write(ByteBuffer buf) throws BufferOverflowException {
         ByteUtils.writeInt32LE(clientVersion, buf);
-        buf.write(localServices.serialize());
+        localServices.write(buf);
         ByteUtils.writeInt64LE(time.getEpochSecond(), buf);
-        buf.write(receivingServices.serialize());
-        buf.write(PeerAddress.mapIntoIPv6(receivingAddr.getAddress().getAddress()));
+        receivingServices.write(buf);
+        buf.put(PeerAddress.mapIntoIPv6(receivingAddr.getAddress().getAddress()));
         ByteUtils.writeInt16BE(receivingAddr.getPort(), buf);
-        buf.write(new byte[NETADDR_BYTES]); // addr_from
+        buf.put(new byte[NETADDR_BYTES]); // addr_from
         // Next up is the "local host nonce", this is to detect the case of connecting
         // back to yourself. We don't care about this as we won't be accepting inbound
         // connections.
         ByteUtils.writeInt32LE(0, buf);
         ByteUtils.writeInt32LE(0, buf);
         // Now comes subVer.
-        byte[] subVerBytes = subVer.getBytes(StandardCharsets.UTF_8);
-        buf.write(VarInt.of(subVerBytes.length).serialize());
-        buf.write(subVerBytes);
+        Buffers.writeLengthPrefixedString(buf, subVer);
         // Size of known block chain.
         ByteUtils.writeInt32LE(bestHeight, buf);
-        buf.write(relayTxesBeforeFilter ? 1 : 0);
+        buf.put((byte) (relayTxesBeforeFilter ? 1 : 0));
+        return buf;
     }
 
     @Override
@@ -280,5 +314,11 @@ public class VersionMessage extends BaseMessage {
     @Deprecated
     public boolean isPingPongSupported() {
         return true;
+    }
+
+    /** @deprecated use {@link Services#of(long)} and {@link Services#toString()} */
+    @Deprecated
+    public static String toStringServices(long services) {
+        return Services.of(services).toString();
     }
 }

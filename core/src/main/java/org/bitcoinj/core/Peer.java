@@ -17,9 +17,7 @@
 package org.bitcoinj.core;
 
 import com.google.common.base.MoreObjects;
-import com.google.common.base.Strings;
-import com.google.common.base.Throwables;
-import net.jcip.annotations.GuardedBy;
+import org.bitcoinj.core.internal.GuardedBy;
 import org.bitcoinj.base.Coin;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.base.internal.TimeUtils;
@@ -37,14 +35,14 @@ import org.bitcoinj.net.StreamConnection;
 import org.bitcoinj.store.BlockStore;
 import org.bitcoinj.store.BlockStoreException;
 import org.bitcoinj.base.internal.FutureUtils;
-import org.bitcoinj.utils.ListenableCompletableFuture;
 import org.bitcoinj.utils.ListenerRegistration;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.Wallet;
+import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.net.SocketAddress;
 import java.time.Duration;
 import java.time.Instant;
@@ -57,7 +55,6 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
@@ -87,10 +84,12 @@ public class Peer extends PeerSocketHandler {
     private static final Logger log = LoggerFactory.getLogger(Peer.class);
     protected final ReentrantLock lock = Threading.lock(Peer.class);
 
+    private final @NonNull PeerAddress peerAddress;
+
     private final NetworkParameters params;
     private final AbstractBlockChain blockChain;
     private final long requiredServices;
-    private final Context context;
+    private final TxConfidenceTable txConfidenceTable;
 
     private final CopyOnWriteArrayList<ListenerRegistration<BlocksDownloadedEventListener>> blocksDownloadedEventListeners
         = new CopyOnWriteArrayList<>();
@@ -156,16 +155,39 @@ public class Peer extends PeerSocketHandler {
     private static final int PENDING_TX_DOWNLOADS_LIMIT = 100;
     // The lowest version number we're willing to accept. Lower than this will result in an immediate disconnect.
     private volatile int vMinProtocolVersion;
-    // When an API user explicitly requests a block or transaction from a peer, the InventoryItem is put here
-    // whilst waiting for the response. Is not used for downloads Peer generates itself.
-    private static class GetDataRequest extends CompletableFuture {
+
+    /**
+     * A future representing expected data (either a Transaction or a Block) from the remote peer via a {@link GetDataMessage}.
+     * @param <T> The type of the expected response.
+     */
+    private static class GetDataRequest<T extends Message> extends CompletableFuture<T> {
         final Sha256Hash hash;
+        /**
+         * @param hash The hash of the block or transaction requested
+         */
         public GetDataRequest(Sha256Hash hash) {
             this.hash = hash;
         }
     }
     // TODO: The types/locking should be rationalised a bit.
-    private final Queue<GetDataRequest> getDataFutures;
+    /**
+     * When an API user explicitly requests a block or transaction from a peer, the request for InventoryItem is put here
+     * whilst waiting for the response. Is not used for downloads Peer generates itself.
+     * <p>
+     * Don't add to getDataFutures directly, use either addGetDataFuture() or addGetDataFutures().
+     */
+    private final Queue<GetDataRequest<Message>> getDataFutures;
+
+    @SuppressWarnings("unchecked")
+    private <T extends Message> void addGetDataFuture(GetDataRequest<T> future) {
+        getDataFutures.add((GetDataRequest<Message>) future);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T extends Message> void addGetDataFutures(List<? extends GetDataRequest<T>> futures) {
+        getDataFutures.addAll((List<? extends GetDataRequest<Message>>) futures);
+    }
+
     @GuardedBy("getAddrFutures") private final LinkedList<CompletableFuture<AddressMessage>> getAddrFutures;
 
     // Outstanding pings against this peer and how long the last one took to complete.
@@ -192,12 +214,6 @@ public class Peer extends PeerSocketHandler {
                         checkState(peer1 == peer2);
                         return peer1;
                     });
-
-    /** @deprecated Use {@link #Peer(NetworkParameters, VersionMessage, PeerAddress, AbstractBlockChain)}. */
-    @Deprecated
-    public Peer(NetworkParameters params, VersionMessage ver, @Nullable AbstractBlockChain chain, PeerAddress remoteAddress) {
-        this(params, ver, remoteAddress, chain);
-    }
 
     /**
      * <p>Construct a peer that reads/writes from the given block chain. Transactions stored in a {@link TxConfidenceTable}
@@ -234,7 +250,8 @@ public class Peer extends PeerSocketHandler {
      */
     public Peer(NetworkParameters params, VersionMessage ver, PeerAddress remoteAddress,
                 @Nullable AbstractBlockChain chain, long requiredServices, int downloadTxDependencyDepth) {
-        super(params, remoteAddress);
+        super(params.getDefaultSerializer());
+        this.peerAddress = remoteAddress;
         this.params = Objects.requireNonNull(params);
         this.versionMessage = Objects.requireNonNull(ver);
         this.vDownloadTxDependencyDepth = chain != null ? downloadTxDependencyDepth : 0;
@@ -247,7 +264,7 @@ public class Peer extends PeerSocketHandler {
         this.pendingPings = new CopyOnWriteArrayList<>();
         this.vMinProtocolVersion = ProtocolVersion.MINIMUM.intValue();
         this.wallets = new CopyOnWriteArrayList<>();
-        this.context = Context.get();
+        this.txConfidenceTable = Context.get().getConfidenceTable();
 
         this.versionHandshakeFuture.thenRunAsync(this::versionHandshakeComplete, Threading.SAME_THREAD);
     }
@@ -267,8 +284,14 @@ public class Peer extends PeerSocketHandler {
      * used to keep track of which peers relayed transactions and offer more descriptive logging.</p>
      */
     public Peer(NetworkParameters params, AbstractBlockChain blockChain, PeerAddress peerAddress, String thisSoftwareName, String thisSoftwareVersion) {
-        this(params, new VersionMessage(params, blockChain.getBestChainHeight()), blockChain, peerAddress);
+        this(params, new VersionMessage(params, blockChain.getBestChainHeight()), peerAddress, blockChain);
         this.versionMessage.appendToSubVer(thisSoftwareName, thisSoftwareVersion, null);
+    }
+
+    @Override
+    @NonNull
+    public PeerAddress getAddress() {
+        return peerAddress;
     }
 
     /** Registers a listener that is invoked when new blocks are downloaded. */
@@ -424,19 +447,19 @@ public class Peer extends PeerSocketHandler {
     }
 
     /**
-     * Provides a ListenableCompletableFuture that can be used to wait for the socket to connect.  A socket connection does not
+     * Provides a CompletableFuture that can be used to wait for the socket to connect.  A socket connection does not
      * mean that protocol handshake has occurred.
      */
-    public ListenableCompletableFuture<Peer> getConnectionOpenFuture() {
-        return ListenableCompletableFuture.of(connectionOpenFuture);
+    public CompletableFuture<Peer> getConnectionOpenFuture() {
+        return connectionOpenFuture;
     }
 
-    public ListenableCompletableFuture<Peer> getVersionHandshakeFuture() {
-        return ListenableCompletableFuture.of(versionHandshakeFuture);
+    public CompletableFuture<Peer> getVersionHandshakeFuture() {
+        return versionHandshakeFuture;
     }
 
     @Override
-    protected void processMessage(Message m) throws Exception {
+    protected void processMessage(Message m) {
         // Allow event listeners to filter the message stream. Listeners are allowed to drop messages by
         // returning null.
         for (ListenerRegistration<PreMessageReceivedEventListener> registration : preMessageReceivedEventListeners) {
@@ -488,8 +511,6 @@ public class Peer extends PeerSocketHandler {
             processVersionMessage((VersionMessage) m);
         } else if (m instanceof VersionAck) {
             processVersionAck((VersionAck) m);
-        } else if (m instanceof RejectMessage) {
-            log.error("{} {}: Received {}", this, getPeerVersionMessage().subVer, m);
         } else if (m instanceof SendHeadersMessage) {
             // We ignore this message, because we don't announce new blocks.
         } else if (m instanceof FeeFilterMessage) {
@@ -600,7 +621,7 @@ public class Peer extends PeerSocketHandler {
         // in the chain).
         //
         // We go through and cancel the pending getdata futures for the items we were told weren't found.
-        for (GetDataRequest req : getDataFutures) {
+        for (GetDataRequest<Message> req : getDataFutures) {
             for (InventoryItem item : m.getItems()) {
                 if (item.hash.equals(req.hash)) {
                     log.info("{}: Bottomed out dep tree at {}", this, req.hash);
@@ -714,7 +735,7 @@ public class Peer extends PeerSocketHandler {
 
     protected void processTransaction(final Transaction tx) throws VerificationException {
         // Check a few basic syntax issues to ensure the received TX isn't nonsense.
-        tx.verify(params.network(), tx);
+        Transaction.verify(params.network(), tx);
         lock.lock();
         try {
             if (log.isDebugEnabled())
@@ -727,20 +748,21 @@ public class Peer extends PeerSocketHandler {
             // Peer to stash the tx object somewhere if they want to keep receiving updates about network propagation
             // and so on.
             TransactionConfidence confidence = tx.getConfidence();
-            confidence.setSource(TransactionConfidence.Source.NETWORK);
+            confidence.maybeSetSourceToNetwork();
             pendingTxDownloads.remove(confidence);
             if (maybeHandleRequestedData(tx, tx.getTxId())) {
                 return;
             }
             if (currentFilteredBlock != null) {
-                if (!currentFilteredBlock.provideTransaction(tx)) {
-                    // Got a tx that didn't fit into the filtered block, so we must have received everything.
-                    endFilteredBlock(currentFilteredBlock);
-                    currentFilteredBlock = null;
+                if (currentFilteredBlock.provideTransaction(tx)) {
+                    // Don't tell wallets or listeners about this tx as they'll learn about it when the filtered block is
+                    // fully downloaded instead.
+                    return;
                 }
-                // Don't tell wallets or listeners about this tx as they'll learn about it when the filtered block is
-                // fully downloaded instead.
-                return;
+                // Got a tx that didn't fit into the filtered block, so we must have received everything.
+                endFilteredBlock(currentFilteredBlock);
+                currentFilteredBlock = null;
+                // Fall through to process tx as a loose transaction.
             }
             // It's a broadcast transaction. Tell all wallets about this tx so they can check if it's relevant or not.
             for (final Wallet wallet : wallets) {
@@ -816,12 +838,12 @@ public class Peer extends PeerSocketHandler {
      * @param tx The transaction
      * @return A Future for a list of dependent transactions
      */
-    public ListenableCompletableFuture<List<Transaction>> downloadDependencies(Transaction tx) {
+    public CompletableFuture<List<Transaction>> downloadDependencies(Transaction tx) {
         TransactionConfidence.ConfidenceType txConfidence = tx.getConfidence().getConfidenceType();
         checkArgument(txConfidence != TransactionConfidence.ConfidenceType.BUILDING);
         log.info("{}: Downloading dependencies of {}", getAddress(), tx.getTxId());
         // future will be invoked when the entire dependency tree has been walked and the results compiled.
-        return ListenableCompletableFuture.of(downloadDependenciesInternal(tx, vDownloadTxDependencyDepth, 0));
+        return downloadDependenciesInternal(tx, vDownloadTxDependencyDepth, 0);
     }
 
     /**
@@ -848,14 +870,14 @@ public class Peer extends PeerSocketHandler {
                 log.info("{}: Requesting {} transactions for depth {} dep resolution", getAddress(), txIdsToRequest.size(), depth + 1);
             // Build the request for the missing dependencies.
             GetDataMessage getdata = buildMultiTransactionDataMessage(txIdsToRequest);
-            // Create futures for each TxId this request will produce
-            List<GetDataRequest> futures = txIdsToRequest.stream()
-               .map(GetDataRequest::new)
+            // Create a list of futures: one for each TxId this request will produce
+            List<GetDataRequest<Transaction>> futures = txIdsToRequest.stream()
+               .map(GetDataRequest<Transaction>::new)
                .collect(Collectors.toList());
             // Add the futures to the queue of outstanding requests
-            getDataFutures.addAll(futures);
+            addGetDataFutures(futures);
 
-            CompletableFuture<List<Transaction>> successful = FutureUtils.successfulAsList((List) futures);
+            CompletableFuture<List<Transaction>> successful = FutureUtils.successfulAsList(futures);
             successful.whenComplete((transactionsWithNulls, throwable) -> {
                 if (throwable == null) {
                     // If no exception/throwable, then success
@@ -910,10 +932,13 @@ public class Peer extends PeerSocketHandler {
      * @return A GetDataMessage that will query those IDs
      */
     private GetDataMessage buildMultiTransactionDataMessage(Set<Sha256Hash> txIds) {
-        GetDataMessage getdata = new GetDataMessage();
-        txIds.forEach(txId ->
-                getdata.addTransaction(txId, vPeerVersionMessage.services().has(Services.NODE_WITNESS)));
-        return getdata;
+        InventoryItem.Type itemType = vPeerVersionMessage.services().has(Services.NODE_WITNESS)
+                ? InventoryItem.Type.WITNESS_TRANSACTION
+                : InventoryItem.Type.TRANSACTION;
+        List<InventoryItem> items = txIds.stream()
+                .map(hash -> new InventoryItem(itemType, hash))
+                .collect(Collectors.toList());
+        return new GetDataMessage(items);
     }
 
     /**
@@ -934,6 +959,11 @@ public class Peer extends PeerSocketHandler {
     protected void processBlock(Block m) {
         if (log.isDebugEnabled())
             log.debug("{}: Received broadcast block {}", getAddress(), m.getHashAsString());
+        if (!m.isHeaderOnly()) {
+            m.forEachTransaction(tx ->
+                tx.getConfidence().maybeSetSourceToNetwork()
+            );
+        }
         // Was this block requested by getBlock()?
         if (maybeHandleRequestedData(m, m.getHash())) return;
         if (blockChain == null) {
@@ -1104,7 +1134,7 @@ public class Peer extends PeerSocketHandler {
 
     private boolean maybeHandleRequestedData(Message m, Sha256Hash hash) {
         boolean found = false;
-        for (GetDataRequest req : getDataFutures) {
+        for (GetDataRequest<Message> req : getDataFutures) {
             if (hash.equals(req.hash)) {
                 req.complete(m);
                 getDataFutures.remove(req);
@@ -1129,34 +1159,35 @@ public class Peer extends PeerSocketHandler {
         List<InventoryItem> items = inv.getItems();
 
         // Separate out the blocks and transactions, we'll handle them differently
-        List<InventoryItem> transactions = new LinkedList<>();
-        List<InventoryItem> blocks = new LinkedList<>();
+        List<Sha256Hash> transactions = new LinkedList<>();
+        List<Sha256Hash> blocks = new LinkedList<>();
 
         for (InventoryItem item : items) {
             switch (item.type) {
                 case TRANSACTION:
-                    transactions.add(item);
+                    transactions.add(item.hash);
                     break;
                 case BLOCK:
-                    blocks.add(item);
+                    blocks.add(item.hash);
                     break;
                 default:
                     throw new IllegalStateException("Not implemented: " + item.type);
             }
         }
+
         if (log.isDebugEnabled())
             log.debug("{}: processing 'inv' with {} items: {} blocks, {} txns", this, items.size(), blocks.size(),
                     transactions.size());
 
         final boolean downloadData = this.vDownloadData;
 
-        if (transactions.size() == 0 && blocks.size() == 1) {
+        if (transactions.isEmpty() && blocks.size() == 1) {
             // Single block announcement. If we're downloading the chain this is just a tickle to make us continue
             // (the block chain download protocol is very implicit and not well thought out). If we're not downloading
             // the chain then this probably means a new block was solved and the peer believes it connects to the best
             // chain, so count it. This way getBestChainHeight() can be accurate.
             if (downloadData && blockChain != null) {
-                if (!blockChain.isOrphan(blocks.get(0).hash)) {
+                if (!blockChain.isOrphan(blocks.get(0))) {
                     blocksAnnounced.incrementAndGet();
                 }
             } else {
@@ -1164,11 +1195,14 @@ public class Peer extends PeerSocketHandler {
             }
         }
 
-        GetDataMessage getdata = new GetDataMessage();
+        InventoryItem.Type txItemType = vPeerVersionMessage.services().has(Services.NODE_WITNESS)
+                ? InventoryItem.Type.WITNESS_TRANSACTION
+                : InventoryItem.Type.TRANSACTION;
+        List<InventoryItem> getDataItems = new ArrayList<>();
 
-        Iterator<InventoryItem> it = transactions.iterator();
+        Iterator<Sha256Hash> it = transactions.iterator();
         while (it.hasNext()) {
-            InventoryItem item = it.next();
+            Sha256Hash item = it.next();
             // Only download the transaction if we are the first peer that saw it be advertised. Other peers will also
             // see it be advertised in inv packets asynchronously, they co-ordinate via the memory pool. We could
             // potentially download transactions faster by always asking every peer for a tx when advertised, as remote
@@ -1177,7 +1211,7 @@ public class Peer extends PeerSocketHandler {
             // sending us the transaction: currently we'll never try to re-fetch after a timeout.
             //
             // The line below can trigger confidence listeners.
-            TransactionConfidence conf = context.getConfidenceTable().seen(item.hash, this.getAddress());
+            TransactionConfidence conf = txConfidenceTable.seen(item, this.getAddress());
             if (conf.numBroadcastPeers() > 1) {
                 // Some other peer already announced this so don't download.
                 it.remove();
@@ -1186,8 +1220,8 @@ public class Peer extends PeerSocketHandler {
                 it.remove();
             } else {
                 if (log.isDebugEnabled())
-                    log.debug("{}: getdata on tx {}", getAddress(), item.hash);
-                getdata.addTransaction(item.hash, vPeerVersionMessage.services().has(Services.NODE_WITNESS));
+                    log.debug("{}: getdata on tx {}", getAddress(), item);
+                getDataItems.add(new InventoryItem(txItemType, item));
                 if (pendingTxDownloads.size() > PENDING_TX_DOWNLOADS_LIMIT) {
                     log.info("{}: Too many pending transactions, disconnecting", this);
                     close();
@@ -1208,11 +1242,11 @@ public class Peer extends PeerSocketHandler {
                 // Ideally, we'd only ask for the data here if we actually needed it. However that can imply a lot of
                 // disk IO to figure out what we've got. Normally peers will not send us inv for things we already have
                 // so we just re-request it here, and if we get duplicates the block chain / wallet will filter them out.
-                for (InventoryItem item : blocks) {
-                    if (blockChain.isOrphan(item.hash) && downloadBlockBodies) {
+                for (Sha256Hash item : blocks) {
+                    if (blockChain.isOrphan(item) && downloadBlockBodies) {
                         // If an orphan was re-advertised, ask for more blocks unless we are not currently downloading
                         // full block data because we have a getheaders outstanding.
-                        final Block orphanRoot = Objects.requireNonNull(blockChain.getOrphanRoot(item.hash));
+                        final Block orphanRoot = Objects.requireNonNull(blockChain.getOrphanRoot(item));
                         blockChainDownloadLocked(orphanRoot.getHash());
                     } else {
                         // Don't re-request blocks we already requested. Normally this should not happen. However there is
@@ -1227,14 +1261,14 @@ public class Peer extends PeerSocketHandler {
                         // part of chain download with newly announced blocks, so it should always be taken care of by
                         // the duplicate check in blockChainDownloadLocked(). But Bitcoin Core may change in future so
                         // it's better to be safe here.
-                        if (!pendingBlockDownloads.contains(item.hash)) {
+                        if (!pendingBlockDownloads.contains(item)) {
                             if (isBloomFilteringSupported(vPeerVersionMessage) && useFilteredBlocks) {
-                                getdata.addFilteredBlock(item.hash);
+                                getDataItems.add(new InventoryItem(InventoryItem.Type.FILTERED_BLOCK, item));
                                 pingAfterGetData = true;
                             } else {
-                                getdata.addBlock(item.hash, vPeerVersionMessage.services().has(Services.NODE_WITNESS));
+                                getDataItems.add(new InventoryItem(InventoryItem.Type.BLOCK, item));
                             }
-                            pendingBlockDownloads.add(item.hash);
+                            pendingBlockDownloads.add(item);
                         }
                     }
                 }
@@ -1248,8 +1282,9 @@ public class Peer extends PeerSocketHandler {
             lock.unlock();
         }
 
-        if (!getdata.getItems().isEmpty()) {
+        if (!getDataItems.isEmpty()) {
             // This will cause us to receive a bunch of block or tx messages.
+            GetDataMessage getdata = new GetDataMessage(getDataItems);
             sendMessage(getdata);
         }
 
@@ -1262,16 +1297,11 @@ public class Peer extends PeerSocketHandler {
      * If you want the block right away and don't mind waiting for it, just call .get() on the result. Your thread
      * will block until the peer answers.
      */
-    @SuppressWarnings("unchecked")
-    // The 'unchecked conversion' warning being suppressed here comes from the sendSingleGetData() formally returning
-    // ListenableCompletableFuture instead of ListenableCompletableFuture<Block>. This is okay as sendSingleGetData() actually returns
-    // ListenableCompletableFuture<Block> in this context. Note that sendSingleGetData() is also used for Transactions.
-    public ListenableCompletableFuture<Block> getBlock(Sha256Hash blockHash) {
+    public CompletableFuture<Block> getBlock(Sha256Hash blockHash) {
         // This does not need to be locked.
         log.info("Request to fetch block {}", blockHash);
-        GetDataMessage getdata = new GetDataMessage();
-        getdata.addBlock(blockHash, true);
-        return ListenableCompletableFuture.of(sendSingleGetData(getdata));
+        GetDataMessage getdata = GetDataMessage.ofBlock(blockHash, true);
+        return sendSingleGetData(getdata);
     }
 
     /**
@@ -1279,32 +1309,33 @@ public class Peer extends PeerSocketHandler {
      * retrieved this way because peers don't have a transaction ID to transaction-pos-on-disk index, and besides,
      * in future many peers will delete old transaction data they don't need.
      */
-    @SuppressWarnings("unchecked")
-    // The 'unchecked conversion' warning being suppressed here comes from the sendSingleGetData() formally returning
-    // ListenableCompletableFuture instead of ListenableCompletableFuture<Transaction>. This is okay as sendSingleGetData() actually returns
-    // ListenableCompletableFuture<Transaction> in this context. Note that sendSingleGetData() is also used for Blocks.
-    public ListenableCompletableFuture<Transaction> getPeerMempoolTransaction(Sha256Hash hash) {
+    public CompletableFuture<Transaction> getPeerMempoolTransaction(Sha256Hash hash) {
         // This does not need to be locked.
         // TODO: Unit test this method.
         log.info("Request to fetch peer mempool tx  {}", hash);
-        GetDataMessage getdata = new GetDataMessage();
-        getdata.addTransaction(hash, vPeerVersionMessage.services().has(Services.NODE_WITNESS));
-        return ListenableCompletableFuture.of(sendSingleGetData(getdata));
+        GetDataMessage getdata = GetDataMessage.ofTransaction(hash, vPeerVersionMessage.services().has(Services.NODE_WITNESS));
+        return sendSingleGetData(getdata);
     }
 
-    /** Sends a getdata with a single item in it. */
-    private CompletableFuture sendSingleGetData(GetDataMessage getdata) {
+    /**
+     * Sends a getdata with a single item in it.
+     * @param getdata A GetDataMessage with a single item in it
+     * @return A future for the requested item
+     * @param <T> Either {@link Block} or {@link Transaction}
+     * @throws IllegalArgumentException If the GetDataMessage does not contain exactly 1 item
+     */
+    private <T extends Message> CompletableFuture<T> sendSingleGetData(GetDataMessage getdata) {
         // This does not need to be locked.
         checkArgument(getdata.getItems().size() == 1);
-        GetDataRequest req = new GetDataRequest(getdata.getItems().get(0).hash);
-        getDataFutures.add(req);
+        GetDataRequest<T> req = new GetDataRequest<>(getdata.getItems().get(0).hash);
+        addGetDataFuture(req);
         sendMessage(getdata);
         return req;
     }
 
     /** Sends a getaddr request to the peer and returns a future that completes with the answer once the peer has replied. */
-    public ListenableCompletableFuture<AddressMessage> getAddr() {
-        ListenableCompletableFuture<AddressMessage> future = new ListenableCompletableFuture<>();
+    public CompletableFuture<AddressMessage> getAddr() {
+        CompletableFuture<AddressMessage> future = new CompletableFuture<>();
         synchronized (getAddrFutures) {
             getAddrFutures.add(future);
         }
@@ -1349,15 +1380,6 @@ public class Peer extends PeerSocketHandler {
         } finally {
             lock.unlock();
         }
-    }
-
-    /** @deprecated use {@link #setDownloadParameters(boolean)} or {@link #setFastDownloadParameters(boolean, Instant)} */
-    @Deprecated
-    public void setDownloadParameters(long fastCatchupTimeSecs, boolean useFilteredBlocks) {
-        if (fastCatchupTimeSecs > 0)
-            setFastDownloadParameters(useFilteredBlocks, Instant.ofEpochSecond(fastCatchupTimeSecs));
-        else
-            setDownloadParameters(useFilteredBlocks);
     }
 
     /**
@@ -1415,7 +1437,6 @@ public class Peer extends PeerSocketHandler {
         // headers and then request the blocks from that point onwards. "getheaders" does not send us an inv, it just
         // sends us the data we requested in a "headers" message.
 
-        BlockLocator blockLocator = new BlockLocator();
         // For now we don't do the exponential thinning as suggested here:
         //
         //   https://en.bitcoin.it/wiki/Protocol_specification#getblocks
@@ -1423,33 +1444,17 @@ public class Peer extends PeerSocketHandler {
         // This is because it requires scanning all the block chain headers, which is very slow. Instead we add the top
         // 100 block headers. If there is a re-org deeper than that, we'll end up downloading the entire chain. We
         // must always put the genesis block as the first entry.
-        BlockStore store = Objects.requireNonNull(blockChain).getBlockStore();
-        StoredBlock chainHead = blockChain.getChainHead();
-        Sha256Hash chainHeadHash = chainHead.getHeader().getHash();
+        Sha256Hash chainHeadHash = blockChain.getChainHead().getHeader().getHash();
         // Did we already make this request? If so, don't do it again.
         if (Objects.equals(lastGetBlocksBegin, chainHeadHash) && Objects.equals(lastGetBlocksEnd, toHash)) {
             log.info("blockChainDownloadLocked({}): ignoring duplicated request: {}", toHash, chainHeadHash);
             for (Sha256Hash hash : pendingBlockDownloads)
                 log.info("Pending block download: {}", hash);
-            log.info(Throwables.getStackTraceAsString(new Throwable()));
             return;
         }
         if (log.isDebugEnabled())
             log.debug("{}: blockChainDownloadLocked({}) current head = {}",
-                    this, toHash, chainHead.getHeader().getHashAsString());
-        StoredBlock cursor = chainHead;
-        for (int i = 100; cursor != null && i > 0; i--) {
-            blockLocator = blockLocator.add(cursor.getHeader().getHash());
-            try {
-                cursor = cursor.getPrev(store);
-            } catch (BlockStoreException e) {
-                log.error("Failed to walk the block chain whilst constructing a locator");
-                throw new RuntimeException(e);
-            }
-        }
-        // Only add the locator if we didn't already do so. If the chain is < 50 blocks we already reached it.
-        if (cursor != null)
-            blockLocator = blockLocator.add(params.getGenesisBlock().getHash());
+                    this, toHash, chainHeadHash.toString());
 
         // Record that we requested this range of blocks so we can filter out duplicate requests in the event of a
         // block being solved during chain download.
@@ -1457,14 +1462,31 @@ public class Peer extends PeerSocketHandler {
         lastGetBlocksEnd = toHash;
 
         long protocolVersion = params.getSerializer().getProtocolVersion();
-        if (downloadBlockBodies) {
-            GetBlocksMessage message = new GetBlocksMessage(protocolVersion, blockLocator, toHash);
-            sendMessage(message);
-        } else {
-            // Downloading headers for a while instead of full blocks.
-            GetHeadersMessage message = new GetHeadersMessage(protocolVersion, blockLocator, toHash);
-            sendMessage(message);
+        BlockLocator blockLocator = buildBlockLocator(blockChain);
+        GetBlocksMessage message = downloadBlockBodies ?
+                new GetBlocksMessage(protocolVersion, blockLocator, toHash) :
+                new GetHeadersMessage(protocolVersion, blockLocator, toHash); // Downloading headers for a while instead of full blocks.
+        sendMessage(message);
+    }
+
+    private static BlockLocator buildBlockLocator(AbstractBlockChain blockChain) {
+        BlockStore store = Objects.requireNonNull(blockChain).getBlockStore();
+        StoredBlock chainHead = blockChain.getChainHead();
+        List<Sha256Hash> hashList = new ArrayList<>(100);
+        StoredBlock cursor = chainHead;
+        for (int i = 100; cursor != null && i > 0; i--) {
+            hashList.add(cursor.getHeader().getHash());
+            try {
+                cursor = cursor.getPrev(store);
+            } catch (BlockStoreException e) {
+                log.error("Failed to walk the block chain whilst constructing a locator");
+                throw new RuntimeException(e);
+            }
         }
+        // Only add the genesis hash to the locator if we didn't already do so. If the chain is < 100 blocks we already reached it.
+        if (cursor != null)
+            hashList.add(blockChain.params.getGenesisBlock().getHash());
+        return new BlockLocator(hashList);
     }
 
     /**
@@ -1560,28 +1582,12 @@ public class Peer extends PeerSocketHandler {
     }
 
     /**
-     * @deprecated Use {@link #sendPing()}
-     */
-    @Deprecated
-    public ListenableCompletableFuture<Long> ping() {
-        return ListenableCompletableFuture.of(sendPing().thenApply(Duration::toMillis));
-    }
-
-    /**
      * Returns the elapsed time of the last ping/pong cycle. If {@link Peer#sendPing()} has never
      * been called or we did not hear back the "pong" message yet, returns empty.
      * @return last ping, or empty
      */
     public Optional<Duration> lastPingInterval() {
         return Optional.ofNullable(lastPing);
-    }
-
-    /** @deprecated use {@link #lastPingInterval()} */
-    @Deprecated
-    public long getLastPingTime() {
-        return lastPingInterval()
-                .map(Duration::toMillis)
-                .orElse(Long.MAX_VALUE);
     }
 
     /**
@@ -1592,14 +1598,6 @@ public class Peer extends PeerSocketHandler {
      */
     public Optional<Duration> pingInterval() {
         return Optional.ofNullable(averagePing);
-    }
-
-    /** @deprecated use {@link #pingInterval()} */
-    @Deprecated
-    public long getPingTime() {
-        return pingInterval()
-                .map(Duration::toMillis)
-                .orElse(Long.MAX_VALUE);
     }
 
     private void processPing(Ping m) {
@@ -1619,7 +1617,8 @@ public class Peer extends PeerSocketHandler {
     }
 
     private void processFeeFilter(FeeFilterMessage m) {
-        log.info("{}: Announced fee filter: {}/kB", this, m.feeRate().toFriendlyString());
+        if (log.isDebugEnabled())
+            log.debug("{}: Announced fee filter: {}/kB", this, m.feeRate().toFriendlyString());
         vFeeFilter = m.feeRate();
     }
 
@@ -1759,9 +1758,10 @@ public class Peer extends PeerSocketHandler {
             sendPing().thenRunAsync(() -> {
                 lock.lock();
                 Objects.requireNonNull(awaitingFreshFilter);
-                GetDataMessage getdata = new GetDataMessage();
-                for (Sha256Hash hash : awaitingFreshFilter)
-                    getdata.addFilteredBlock(hash);
+                List<InventoryItem> items = awaitingFreshFilter.stream()
+                        .map(hash -> new InventoryItem(InventoryItem.Type.FILTERED_BLOCK, hash))
+                        .collect(Collectors.toList());
+                GetDataMessage getdata = new GetDataMessage(items);
                 awaitingFreshFilter = null;
                 lock.unlock();
 

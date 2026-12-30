@@ -16,7 +16,6 @@
 
 package org.bitcoinj.net;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Throwables;
 import com.google.common.util.concurrent.AbstractExecutionThreadService;
 import org.slf4j.Logger;
@@ -41,27 +40,38 @@ public class NioServer extends AbstractExecutionThreadService {
     private final StreamConnectionFactory connectionFactory;
 
     private final ServerSocketChannel sc;
-    @VisibleForTesting final Selector selector;
+    // For testing only
+    final Selector selector;
 
     // Handle a SelectionKey which was selected
     private void handleKey(Selector selector, SelectionKey key) throws IOException {
         if (key.isValid() && key.isAcceptable()) {
             // Accept a new connection, give it a stream connection as an attachment
             SocketChannel newChannel = sc.accept();
+            if (newChannel == null)
+                return; // Spurious wakeup, no pending connection
             newChannel.configureBlocking(false);
             SelectionKey newKey = newChannel.register(selector, SelectionKey.OP_READ);
             try {
-                ConnectionHandler handler = new ConnectionHandler(connectionFactory, newKey);
+                ConnectionHandler handler = newHandler(newKey);
                 newKey.attach(handler);
                 handler.connection.connectionOpened();
             } catch (IOException e) {
                 // This can happen if ConnectionHandler's call to get a new handler returned null
-                log.error("Error handling new connection", Throwables.getRootCause(e).getMessage());
+                log.error("Error handling new connection", Throwables.getRootCause(e));
                 newKey.channel().close();
             }
         } else { // Got a closing channel or a channel to a client connection
             ConnectionHandler.handleKey(key);
         }
+    }
+
+    private ConnectionHandler newHandler(SelectionKey key) throws IOException {
+        StreamConnection connection = connectionFactory.getNewConnection(((SocketChannel) key.channel()).socket().getInetAddress(), ((SocketChannel) key.channel()).socket().getPort());
+        if (connection == null) {
+            throw new IOException("Parser factory.getNewConnection returned null");
+        }
+        return new ConnectionHandler(connection, key);
     }
 
     /**
@@ -74,14 +84,19 @@ public class NioServer extends AbstractExecutionThreadService {
         this.connectionFactory = connectionFactory;
 
         sc = ServerSocketChannel.open();
-        sc.configureBlocking(false);
-        sc.socket().bind(bindAddress);
-        selector = SelectorProvider.provider().openSelector();
-        sc.register(selector, SelectionKey.OP_ACCEPT);
+        try {
+            sc.configureBlocking(false);
+            sc.socket().bind(bindAddress);
+            selector = SelectorProvider.provider().openSelector();
+            sc.register(selector, SelectionKey.OP_ACCEPT);
+        } catch (IOException e) {
+            sc.close();
+            throw e;
+        }
     }
 
     @Override
-    protected void run() throws Exception {
+    protected void run() {
         try {
             while (isRunning()) {
                 selector.select();
@@ -95,7 +110,7 @@ public class NioServer extends AbstractExecutionThreadService {
                 }
             }
         } catch (Exception e) {
-            log.error("Error trying to open/read from connection: {}", e);
+            log.error("Error trying to open/read from connection", e);
         } finally {
             // Go through and close everything, without letting IOExceptions get in our way
             for (SelectionKey key : selector.keys()) {

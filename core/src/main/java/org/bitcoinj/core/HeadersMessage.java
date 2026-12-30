@@ -1,6 +1,5 @@
 /*
- * Copyright 2011 Google Inc.
- * Copyright 2015 Andreas Schildbach
+ * Copyright by the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,12 +20,12 @@ import org.bitcoinj.base.VarInt;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import static org.bitcoinj.base.internal.Preconditions.check;
@@ -38,13 +37,13 @@ import static org.bitcoinj.base.internal.Preconditions.check;
  * 
  * <p>Instances of this class are not safe for use by multiple threads.</p>
  */
-public class HeadersMessage extends BaseMessage {
+public class HeadersMessage implements Message {
     private static final Logger log = LoggerFactory.getLogger(HeadersMessage.class);
 
     // The main client will never send us more than this number of headers.
     public static final int MAX_HEADERS = 2000;
 
-    private List<Block> blockHeaders;
+    private final List<Block> blockHeaders;
 
     /**
      * Deserialize this message from a given payload.
@@ -61,7 +60,7 @@ public class HeadersMessage extends BaseMessage {
             throw new ProtocolException("Too many headers: got " + numHeaders + " which is larger than " +
                     MAX_HEADERS);
 
-        List<Block> blockHeaders = new ArrayList<>();
+        List<Block> blockHeaders = new ArrayList<>(numHeaders);
         for (int i = 0; i < numHeaders; ++i) {
             final Block newBlockHeader = Block.read(payload);
             if (newBlockHeader.hasTransactions()) {
@@ -78,23 +77,30 @@ public class HeadersMessage extends BaseMessage {
         return new HeadersMessage(blockHeaders);
     }
 
-    public HeadersMessage(Block... headers) throws ProtocolException {
-        super();
-        blockHeaders = Arrays.asList(headers);
+    /** @deprecated Use {@link #HeadersMessage(List)} and {@link Arrays#asList(Object[])} */
+    @Deprecated
+    public HeadersMessage(Block... headers) {
+        this(Arrays.asList(headers));
     }
 
-    public HeadersMessage(List<Block> headers) throws ProtocolException {
-        super();
-        blockHeaders = headers;
+    public HeadersMessage(List<Block> headers) {
+        blockHeaders = Collections.unmodifiableList(headers);
     }
 
     @Override
-    public void bitcoinSerializeToStream(OutputStream stream) throws IOException {
-        stream.write(VarInt.of(blockHeaders.size()).serialize());
+    public int messageSize() {
+        return VarInt.sizeOf(blockHeaders.size()) +
+                blockHeaders.size() * (Block.HEADER_SIZE + 1);
+    }
+
+    @Override
+    public ByteBuffer write(ByteBuffer buf) throws BufferOverflowException {
+        VarInt.of(blockHeaders.size()).write(buf);
         for (Block header : blockHeaders) {
-            header.cloneAsHeader().bitcoinSerializeToStream(stream);
-            stream.write(0);
+            header.asHeader().write(buf);
+            buf.put((byte) 0);
         }
+        return buf;
     }
 
     public List<Block> getBlockHeaders() {

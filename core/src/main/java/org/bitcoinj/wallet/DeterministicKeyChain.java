@@ -27,7 +27,6 @@ import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.base.internal.StreamUtils;
 import org.bitcoinj.core.BloomFilter;
 import org.bitcoinj.crypto.ECKey;
-import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.base.internal.InternalUtils;
 import org.bitcoinj.crypto.ChildNumber;
 import org.bitcoinj.crypto.DeterministicHierarchy;
@@ -44,15 +43,18 @@ import org.bitcoinj.script.Script;
 import org.bitcoinj.utils.ListenerRegistration;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.listeners.KeyChainEventListener;
+import org.bitcoinj.protobuf.wallet.Protos;
+import org.bouncycastle.math.ec.ECPoint;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.math.BigInteger;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
@@ -127,7 +129,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
     @Nullable private DeterministicKey rootKey;
     @Nullable private final DeterministicSeed seed;
     private final ScriptType outputScriptType;
-    private final HDPath accountPath;
+    private final HDPath.HDPartialPath accountPath;
 
     // Paths through the key tree. External keys are ones that are communicated to other parties. Internal keys are
     // keys created for change addresses, coinbases, mixing, etc - anything that isn't communicated. The distinction
@@ -136,20 +138,20 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
     // a payment request that can generate lots of addresses independently.
     // The account path may be overridden by subclasses.
     // m / 0'
-    public static final HDPath ACCOUNT_ZERO_PATH = HDPath.M(ChildNumber.ZERO_HARDENED);
+    public static final HDPath.HDPartialPath ACCOUNT_ZERO_PATH = HDPath.partial(ChildNumber.ZERO_HARDENED);
     // m / 1'
-    public static final HDPath ACCOUNT_ONE_PATH = HDPath.M(ChildNumber.ONE_HARDENED);
+    public static final HDPath.HDPartialPath ACCOUNT_ONE_PATH = HDPath.partial(ChildNumber.ONE_HARDENED);
     // m / 44' / 0' / 0'
-    public static final HDPath BIP44_ACCOUNT_ZERO_PATH = HDPath.M(new ChildNumber(44, true))
+    public static final HDPath.HDPartialPath BIP44_ACCOUNT_ZERO_PATH = HDPath.partial(new ChildNumber(44, true))
                         .extend(new ChildNumber(17, true), ChildNumber.ZERO_HARDENED);
-    public static final HDPath BIP44_TESTNET_ACCOUNT_ZERO_PATH = HDPath.M(new ChildNumber(44, true))
+    public static final HDPath.HDPartialPath BIP44_TESTNET_ACCOUNT_ZERO_PATH = HDPath.partial(new ChildNumber(44, true))
             .extend(ChildNumber.ONE_HARDENED, ChildNumber.ZERO_HARDENED);
-    public static final HDPath BIP84_ACCOUNT_ZERO_PATH = HDPath.M(new ChildNumber(84, true))
+    public static final HDPath.HDPartialPath BIP84_ACCOUNT_ZERO_PATH = HDPath.partial(new ChildNumber(84, true))
             .extend(new ChildNumber(17, true), ChildNumber.ZERO_HARDENED);
-    public static final HDPath BIP84_TESTNET_ACCOUNT_ZERO_PATH = HDPath.M(new ChildNumber(84, true))
+    public static final HDPath.HDPartialPath BIP84_TESTNET_ACCOUNT_ZERO_PATH = HDPath.partial(new ChildNumber(84, true))
             .extend(ChildNumber.ONE_HARDENED, ChildNumber.ZERO_HARDENED);
-    public static final HDPath EXTERNAL_SUBPATH = HDPath.M(ChildNumber.ZERO);
-    public static final HDPath INTERNAL_SUBPATH = HDPath.M(ChildNumber.ONE);
+    public static final HDPath.HDPartialPath EXTERNAL_SUBPATH = HDPath.partial(ChildNumber.ZERO);
+    public static final HDPath.HDPartialPath INTERNAL_SUBPATH = HDPath.partial(ChildNumber.ONE);
 
     // We try to ensure we have at least this many keys ready and waiting to be handed out via getKey().
     // See docs for getLookaheadSize() for more info on what this is for. The -1 value means it hasn't been calculated
@@ -201,7 +203,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         protected ScriptType outputScriptType = ScriptType.P2PKH;
         protected DeterministicKey watchingKey = null;
         protected DeterministicKey spendingKey = null;
-        protected HDPath accountPath = null;
+        protected HDPath.HDPartialPath accountPath = null;
 
         protected Builder() {
         }
@@ -222,13 +224,6 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
             this.entropy = entropy;
             this.creationTime = Objects.requireNonNull(creationTime);
             return self();
-        }
-
-        /** @deprecated use {@link #entropy(byte[], Instant)} */
-        @Deprecated
-        public T entropy(byte[] entropy, long creationTimeSecs) {
-            checkArgument(creationTimeSecs > 0);
-            return entropy(entropy, Instant.ofEpochSecond(creationTimeSecs));
         }
 
         /**
@@ -299,10 +294,10 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         /**
          * Use an account path other than the default {@link DeterministicKeyChain#ACCOUNT_ZERO_PATH}.
          */
-        public T accountPath(List<ChildNumber> accountPath) {
+        public T accountPath(HDPath accountPath) {
             checkState(watchingKey == null, () ->
                     "either watch or accountPath");
-            this.accountPath = HDPath.M(Objects.requireNonNull(accountPath));
+            this.accountPath = Objects.requireNonNull(accountPath.asPartial());
             return self();
         }
 
@@ -358,7 +353,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
             ScriptType outputScriptType) {
         if (isWatching)
             checkArgument(key.isPubKeyOnly(), () ->
-                    "private subtrees not currently supported for watching keys: if you got this key from DKC.getWatchingKey() then use .dropPrivate().dropParent() on it first");
+                    "private subtrees not currently supported for watching keys: if you got this key from DKC.getWatchingKey() then use .dropPrivate().withoutParent() on it first");
         else
             checkArgument(key.hasPrivKey(), () ->
                     "private subtrees are required");
@@ -388,23 +383,23 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
      * </p>
      */
     protected DeterministicKeyChain(DeterministicSeed seed, @Nullable KeyCrypter crypter,
-                                    ScriptType outputScriptType, List<ChildNumber> accountPath) {
+                                    ScriptType outputScriptType, HDPath.HDPartialPath accountPath) {
         checkArgument(outputScriptType == null || outputScriptType == ScriptType.P2PKH || outputScriptType == ScriptType.P2WPKH, () ->
                 "only P2PKH or P2WPKH allowed");
         this.outputScriptType = outputScriptType != null ? outputScriptType : ScriptType.P2PKH;
-        this.accountPath = HDPath.M(accountPath);
+        this.accountPath = accountPath;
         this.seed = seed;
         basicKeyChain = new BasicKeyChain(crypter);
         if (!seed.isEncrypted()) {
             rootKey = HDKeyDerivation.createMasterPrivateKey(Objects.requireNonNull(seed.getSeedBytes()));
-            Optional<Instant> creationTime = seed.creationTime();
+            Optional<Instant> creationTime = seed.getCreationTime();
             if (creationTime.isPresent())
                 rootKey.setCreationTime(creationTime.get());
             else
                 rootKey.clearCreationTime();
             basicKeyChain.importKey(rootKey);
             hierarchy = new DeterministicHierarchy(rootKey);
-            for (HDPath path : getAccountPath().ancestors(true)) {
+            for (HDPath path : accountPartialPath().ancestors(true)) {
                 basicKeyChain.importKey(hierarchy.get(path, false, true));
             }
             initializeHierarchyUnencrypted();
@@ -418,7 +413,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
      * For use in encryption when {@link #toEncrypted(KeyCrypter, AesKey)} is called, so that
      * subclasses can override that method and create an instance of the right class.
      *
-     * See also {@link #makeKeyChainFromSeed(DeterministicSeed, List, ScriptType)}
+     * See also {@link #makeKeyChainFromSeed(DeterministicSeed, HDPath.HDPartialPath, ScriptType)}
      */
     protected DeterministicKeyChain(KeyCrypter crypter, AesKey aesKey, DeterministicKeyChain chain) {
         // Can't encrypt a watching chain.
@@ -427,7 +422,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
 
         checkArgument(!chain.rootKey.isEncrypted(), () ->
                 "chain already encrypted");
-        this.accountPath = chain.getAccountPath();
+        this.accountPath = chain.accountPartialPath();
         this.outputScriptType = chain.outputScriptType;
 
         this.issuedExternalKeys = chain.issuedExternalKeys;
@@ -443,12 +438,14 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         hierarchy = new DeterministicHierarchy(rootKey);
         basicKeyChain.importKey(rootKey);
 
-        for (HDPath path : getAccountPath().ancestors()) {
-            encryptNonLeaf(aesKey, chain, rootKey, path);
+        for (HDPath path : accountPartialPath().ancestors()) {
+            DeterministicKey parent = this.getKeyByPath(path.parent());
+            encryptNonLeaf(aesKey, chain, parent, path);
         }
-        DeterministicKey account = encryptNonLeaf(aesKey, chain, rootKey, getAccountPath());
-        externalParentKey = encryptNonLeaf(aesKey, chain, account, getAccountPath().extend(EXTERNAL_SUBPATH));
-        internalParentKey = encryptNonLeaf(aesKey, chain, account, getAccountPath().extend(INTERNAL_SUBPATH));
+        DeterministicKey accountParent = this.getKeyByPath(accountPartialPath().parent());
+        DeterministicKey account = encryptNonLeaf(aesKey, chain, accountParent, accountPartialPath());
+        externalParentKey = encryptNonLeaf(aesKey, chain, account, accountPartialPath().extend(EXTERNAL_SUBPATH));
+        internalParentKey = encryptNonLeaf(aesKey, chain, account, accountPartialPath().extend(INTERNAL_SUBPATH));
 
         // Now copy the (pubkey only) leaf keys across to avoid rederiving them. The private key bytes are missing
         // anyway so there's nothing to encrypt.
@@ -460,8 +457,23 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         }
     }
 
-    public HDPath getAccountPath() {
+    /** @deprecated use {@link #accountFullPath()} (and {@link HDPath.HDFullPath#asPartial()} if needed) */
+    @Deprecated
+    HDPath.HDPartialPath getAccountPath() {
+        return accountPartialPath();
+    }
+
+    HDPath.HDPartialPath accountPartialPath() {
         return accountPath;
+    }
+
+    /**
+     * Return {@link HDPath.HDFullPath} with correct prefix based upon the type of the account key.
+     * @return full path
+     */
+    public HDPath.HDFullPath accountFullPath() {
+        boolean hasPrivateKey = !getWatchingKey().isWatching();
+        return accountPath.asFull(hasPrivateKey ? HDPath.Prefix.PRIVATE : HDPath.Prefix.PUBLIC);
     }
 
     public ScriptType getOutputScriptType() {
@@ -469,7 +481,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
     }
 
     private DeterministicKey encryptNonLeaf(AesKey aesKey, DeterministicKeyChain chain,
-                                            DeterministicKey parent, List<ChildNumber> path) {
+                                            DeterministicKey parent, HDPath path) {
         DeterministicKey key = chain.hierarchy.get(path, false, false);
         key = key.encrypt(Objects.requireNonNull(basicKeyChain.getKeyCrypter()), aesKey, parent);
         putKey(key);
@@ -479,8 +491,8 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
     // Derives the account path keys and inserts them into the basic key chain. This is important to preserve their
     // order for serialization, amongst other things.
     private void initializeHierarchyUnencrypted() {
-        externalParentKey = hierarchy.deriveChild(getAccountPath(), false, false, ChildNumber.ZERO);
-        internalParentKey = hierarchy.deriveChild(getAccountPath(), false, false, ChildNumber.ONE);
+        externalParentKey = hierarchy.deriveChild(accountPartialPath(), false, false, ChildNumber.ZERO);
+        internalParentKey = hierarchy.deriveChild(accountPartialPath(), false, false, ChildNumber.ONE);
         basicKeyChain.importKey(externalParentKey);
         basicKeyChain.importKey(internalParentKey);
     }
@@ -563,7 +575,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
     // Clone key to new hierarchy.
     private static DeterministicKey cloneKey(DeterministicHierarchy hierarchy, DeterministicKey key) {
         DeterministicKey parent = hierarchy.get(Objects.requireNonNull(key.getParent()).getPath(), false, false);
-        return new DeterministicKey(key.dropPrivateBytes(), parent);
+        return key.withoutPrivateKey().withParent(parent);
     }
 
     private void checkForBitFlip(DeterministicKey k) {
@@ -660,16 +672,16 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
 
     /** Returns the deterministic key for the given absolute path in the hierarchy. */
     protected DeterministicKey getKeyByPath(ChildNumber... path) {
-        return getKeyByPath(HDPath.M(Arrays.asList(path)));
+        return getKeyByPath(HDPath.partial(path));
     }
 
     /** Returns the deterministic key for the given absolute path in the hierarchy. */
-    protected DeterministicKey getKeyByPath(List<ChildNumber> path) {
+    protected DeterministicKey getKeyByPath(HDPath path) {
         return getKeyByPath(path, false);
     }
 
     /** Returns the deterministic key for the given absolute path in the hierarchy, optionally creating it */
-    public DeterministicKey getKeyByPath(List<ChildNumber> path, boolean create) {
+    public DeterministicKey getKeyByPath(HDPath path, boolean create) {
         return hierarchy.get(path, false, create);
     }
 
@@ -689,7 +701,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
      * be used for signing etc if the private key bytes are available.</p>
      */
     public DeterministicKey getWatchingKey() {
-        return getKeyByPath(getAccountPath());
+        return getKeyByPath(accountPartialPath());
     }
 
     /** Returns true if this chain is watch only, meaning it has public keys but no private key. */
@@ -727,8 +739,8 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
     @Override
     public Instant earliestKeyCreationTime() {
         return (seed != null ?
-                seed.creationTime() :
-                getWatchingKey().creationTime()
+                seed.getCreationTime() :
+                getWatchingKey().getCreationTime()
         ).orElse(Instant.EPOCH);
     }
 
@@ -800,7 +812,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
             Protos.Key.Builder mnemonicEntry = BasicKeyChain.serializeEncryptableItem(seed);
             mnemonicEntry.setType(Protos.Key.Type.DETERMINISTIC_MNEMONIC);
             serializeSeedEncryptableItem(seed, mnemonicEntry);
-            for (ChildNumber childNumber : getAccountPath()) {
+            for (ChildNumber childNumber : accountPartialPath().list()) {
                 mnemonicEntry.addAccountPath(childNumber.i());
             }
             entries.add(mnemonicEntry.build());
@@ -812,7 +824,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
             proto.setType(Protos.Key.Type.DETERMINISTIC_KEY);
             final Protos.DeterministicKey.Builder detKey = proto.getDeterministicKey().toBuilder();
             detKey.setChainCode(ByteString.copyFrom(key.getChainCode()));
-            for (ChildNumber num : key.getPath())
+            for (ChildNumber num : key.getPath().list())
                 detKey.addPath(num.i());
             if (key.equals(externalParentKey)) {
                 detKey.setIssuedSubkeys(issuedExternalKeys);
@@ -856,7 +868,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         int lookaheadSize = -1;
         int sigsRequiredToSpend = 1;
 
-        HDPath accountPath = HDPath.M();
+        HDPath.HDPartialPath accountPath = HDPath.partial();
         ScriptType outputScriptType = ScriptType.P2PKH;
         for (Protos.Key key : keys) {
             final Protos.Key.Type t = key.getType();
@@ -875,7 +887,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
                     if (key.hasDeterministicSeed()) {
                         seedBytes = key.getDeterministicSeed().toByteArray();
                     }
-                    seed = new DeterministicSeed(key.getSecretBytes().toStringUtf8(), seedBytes, passphrase, seedCreationTime);
+                    seed = DeterministicSeed.fromProtobuf(key.getSecretBytes().toStringUtf8(), seedBytes, passphrase, seedCreationTime);
                 } else if (key.hasEncryptedData()) {
                     if (key.hasDeterministicSeed())
                         throw new UnreadableWalletException("Malformed key proto: " + key);
@@ -887,7 +899,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
                         encryptedSeedBytes = new EncryptedData(encryptedSeed.getInitialisationVector().toByteArray(),
                                 encryptedSeed.getEncryptedPrivateKey().toByteArray());
                     }
-                    seed = new DeterministicSeed(data, encryptedSeedBytes, seedCreationTime);
+                    seed = DeterministicSeed.fromProtobufEncrypted(data, encryptedSeedBytes, seedCreationTime);
                 } else {
                     throw new UnreadableWalletException("Malformed key proto: " + key);
                 }
@@ -898,9 +910,9 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
                     throw new UnreadableWalletException("Deterministic key missing extra data: " + key);
                 byte[] chainCode = key.getDeterministicKey().getChainCode().toByteArray();
                 // Deserialize the public key and path.
-                LazyECPoint pubkey = new LazyECPoint(ECKey.CURVE.getCurve(), key.getPublicKey().toByteArray());
+                ECPoint pubkey = ECKey.decodeToBCPoint(key.getPublicKey().toByteArray());
                 // Deserialize the path through the tree.
-                final HDPath path = HDPath.deserialize(key.getDeterministicKey().getPathList());
+                final HDPath.HDPartialPath path = HDPath.deserialize(key.getDeterministicKey().getPathList());
                 if (key.hasOutputScriptType())
                     outputScriptType = ScriptType.valueOf(key.getOutputScriptType().name());
                 // Possibly create the chain, if we didn't already do so yet.
@@ -955,7 +967,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
                         EncryptedData data = new EncryptedData(proto.getInitialisationVector().toByteArray(),
                                 proto.getEncryptedPrivateKey().toByteArray());
                         Objects.requireNonNull(crypter, "Encountered an encrypted key but no key crypter provided");
-                        detkey = new DeterministicKey(path, chainCode, crypter, pubkey, data, parent);
+                        detkey = new DeterministicKey(path, chainCode, pubkey, parent, data, crypter);
                     } else {
                         // No secret key bytes and key is not encrypted: either a watching key or private key bytes
                         // will be rederived on the fly from the parent.
@@ -977,7 +989,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
                             chain.rootKey = detkey;
                             chain.hierarchy = new DeterministicHierarchy(detkey);
                         }
-                    } else if ((path.size() == chain.getAccountPath().size() + 1) || isSpendingKey) {
+                    } else if ((path.size() == chain.accountPartialPath().size() + 1) || isSpendingKey) {
                         // Constant 0 is used for external chain and constant 1 for internal chain
                         // (also known as change addresses). https://github.com/bitcoin/bips/blob/master/bip-0044.mediawiki
                         if (detkey.getChildNumber().num() == 0) {
@@ -1012,8 +1024,8 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         chains.add(chain);
     }
 
-    private static HDPath deserializeAccountPath(List<Integer> integerList) {
-        HDPath path = HDPath.deserialize(integerList);
+    private static HDPath.HDPartialPath deserializeAccountPath(List<Integer> integerList) {
+        HDPath.HDPartialPath path = HDPath.deserialize(integerList);
         return path.isEmpty() ? ACCOUNT_ZERO_PATH : path;
     }
 
@@ -1060,7 +1072,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         checkState(seed.isEncrypted());
         String passphrase = DEFAULT_PASSPHRASE_FOR_MNEMONIC; // FIXME allow non-empty passphrase
         DeterministicSeed decSeed = seed.decrypt(getKeyCrypter(), passphrase, aesKey);
-        DeterministicKeyChain chain = makeKeyChainFromSeed(decSeed, getAccountPath(), outputScriptType);
+        DeterministicKeyChain chain = makeKeyChainFromSeed(decSeed, accountPartialPath(), outputScriptType);
         // Now double check that the keys match to catch the case where the key is wrong but padding didn't catch it.
         if (!chain.getWatchingKey().getPubKeyPoint().equals(getWatchingKey().getPubKeyPoint()))
             throw new KeyCrypterException.PublicPrivateMismatch("Provided AES key is wrong");
@@ -1084,7 +1096,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
      * Subclasses should override this to create an instance of the subclass instead of a plain DKC.
      * This is used in encryption/decryption.
      */
-    protected DeterministicKeyChain makeKeyChainFromSeed(DeterministicSeed seed, List<ChildNumber> accountPath,
+    protected DeterministicKeyChain makeKeyChainFromSeed(DeterministicSeed seed, HDPath.HDPartialPath accountPath,
             ScriptType outputScriptType) {
         return new DeterministicKeyChain(seed, null, outputScriptType, accountPath);
     }
@@ -1265,7 +1277,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         Stopwatch watch = Stopwatch.start();
         List<DeterministicKey> result = HDKeyDerivation.generate(parent, numChildren)
                 .limit(limit)
-                .map(DeterministicKey::dropPrivateBytes)
+                .map(DeterministicKey::withoutPrivateKey)
                 .collect(StreamUtils.toUnmodifiableList());
         log.info("Took {}", watch);
         return result;
@@ -1377,7 +1389,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
      * @return Unmodifiable list of keys
      */
     public List<DeterministicKey> getLeafKeys() {
-        return getKeys(key -> key.getPath().size() == getAccountPath().size() + 2);    // leaf keys only
+        return getKeys(key -> key.getPath().size() == accountPartialPath().size() + 2);    // leaf keys only
     }
 
     /*package*/ static void serializeSeedEncryptableItem(DeterministicSeed seed, Protos.Key.Builder proto) {
@@ -1390,7 +1402,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
                     .setEncryptedPrivateKey(ByteString.copyFrom(data.encryptedBytes))
                     .setInitialisationVector(ByteString.copyFrom(data.initialisationVector)));
             // We don't allow mixing of encryption types at the moment.
-            checkState(seed.getEncryptionType() == Protos.Wallet.EncryptionType.ENCRYPTED_SCRYPT_AES);
+            checkState(seed.getEncryptionType() == KeyCrypter.EncryptionType.ENCRYPTED_SCRYPT_AES);
         } else {
             final byte[] secret = seed.getSeedBytes();
             if (secret != null)
@@ -1449,7 +1461,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
                     builder.append("Seed is encrypted\n");
             }
             builder.append("Seed birthday:     ");
-            Optional<Instant> seedCreationTime = seed.creationTime();
+            Optional<Instant> seedCreationTime = seed.getCreationTime();
             if (seedCreationTime.isPresent())
                 builder.append(seedCreationTime.get().getEpochSecond()).append("  [")
                         .append(TimeUtils.dateTimeFormat(seedCreationTime.get())).append("]");
@@ -1458,7 +1470,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
             builder.append("\n");
         } else {
             builder.append("Key birthday:      ");
-            Optional<Instant> watchingKeyCreationTime = watchingKey.creationTime();
+            Optional<Instant> watchingKeyCreationTime = watchingKey.getCreationTime();
             if (watchingKeyCreationTime.isPresent())
                 builder.append(watchingKeyCreationTime.get().getEpochSecond()).append("  [")
                         .append(TimeUtils.dateTimeFormat(watchingKeyCreationTime.get())).append("]");
@@ -1472,12 +1484,6 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         builder.append("Lookahead siz/thr: ").append(lookaheadSize).append('/').append(lookaheadThreshold).append('\n');
         formatAddresses(includeLookahead, includePrivateKeys, aesKey, network, builder);
         return builder.toString();
-    }
-
-    /** @deprecated use {@link #toString(boolean, boolean, AesKey, Network)} */
-    @Deprecated
-    public String toString(boolean includeLookahead, boolean includePrivateKeys, @Nullable AesKey aesKey, NetworkParameters params) {
-        return toString(includeLookahead, includePrivateKeys, aesKey, params.network());
     }
 
     protected void formatAddresses(boolean includeLookahead, boolean includePrivateKeys, @Nullable AesKey aesKey,

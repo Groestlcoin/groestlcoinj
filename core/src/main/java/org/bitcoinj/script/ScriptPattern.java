@@ -24,6 +24,7 @@ import org.bitcoinj.base.Sha256Hash;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 import static org.bitcoinj.script.Script.decodeFromOpN;
 import static org.bitcoinj.script.ScriptOpCodes.OP_0;
@@ -72,7 +73,7 @@ public class ScriptPattern {
      * will want to guard calls to this method with {@link #isP2PKH(Script)}.
      */
     public static byte[] extractHashFromP2PKH(Script script) {
-        return script.chunks().get(2).data;
+        return Objects.requireNonNull(script.chunks().get(2).data);
     }
 
     /**
@@ -114,7 +115,7 @@ public class ScriptPattern {
      * will want to guard calls to this method with {@link #isP2SH(Script)}.
      */
     public static byte[] extractHashFromP2SH(Script script) {
-        return script.chunks().get(1).data;
+        return Objects.requireNonNull(script.chunks().get(1).data);
     }
 
     /**
@@ -145,7 +146,7 @@ public class ScriptPattern {
      * want to guard calls to this method with {@link #isP2PK(Script)}.
      */
     public static byte[] extractKeyFromP2PK(Script script) {
-        return script.chunks().get(0).data;
+        return Objects.requireNonNull(script.chunks().get(0).data);
     }
 
     /**
@@ -201,7 +202,7 @@ public class ScriptPattern {
      * {@link #isP2WH(Script)}.
      */
     public static byte[] extractHashFromP2WH(Script script) {
-        return script.chunks().get(1).data;
+        return Objects.requireNonNull(script.chunks().get(1).data);
     }
 
     /**
@@ -227,7 +228,7 @@ public class ScriptPattern {
      * form, so you will want to guard calls to this method with {@link #isP2TR(Script)}.
      */
     public static byte[] extractOutputKeyFromP2TR(Script script) {
-        return script.chunks().get(1).data;
+        return Objects.requireNonNull(script.chunks().get(1).data);
     }
 
     /**
@@ -266,25 +267,23 @@ public class ScriptPattern {
     /**
      * Returns whether this script matches the pattern for a segwit commitment (in an output of the coinbase
      * transaction).
+     * See <a href="https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki#commitment-structure">BIP141</a>.
      */
     public static boolean isWitnessCommitment(Script script) {
-        List<ScriptChunk> chunks = script.chunks();
-        if (chunks.size() < 2)
-            return false;
-        if (!chunks.get(0).equalsOpCode(ScriptOpCodes.OP_RETURN))
-            return false;
-        byte[] chunkData = chunks.get(1).data;
-        if (chunkData == null || chunkData.length != 36)
-            return false;
-        if (!Arrays.equals(Arrays.copyOfRange(chunkData, 0, 4), SEGWIT_COMMITMENT_HEADER))
-            return false;
-        return true;
+        byte[] bytes = script.program();
+        return bytes.length >= 38
+                && bytes[0] == ScriptOpCodes.OP_RETURN
+                && bytes[1] == 36 // length byte
+                && Arrays.equals(Arrays.copyOfRange(bytes, 2, 6), SEGWIT_COMMITMENT_HEADER);
     }
 
     /**
      * Retrieves the hash from a segwit commitment (in an output of the coinbase transaction).
+     * You will want to guard calls to this method with {@link #isWitnessCommitment(Script)}.
+     * See <a href="https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki#commitment-structure">BIP141</a>.
      */
     public static Sha256Hash extractWitnessCommitmentHash(Script script) {
-        return Sha256Hash.wrap(Arrays.copyOfRange(script.chunks().get(1).data, 4, 36));
+        byte[] hash = Arrays.copyOfRange(script.program(), 6, 38);
+        return Sha256Hash.wrap(hash);
     }
 }

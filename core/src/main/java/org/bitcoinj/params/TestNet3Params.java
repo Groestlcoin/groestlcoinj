@@ -18,16 +18,11 @@
 package org.bitcoinj.params;
 
 import org.bitcoinj.base.BitcoinNetwork;
-import org.bitcoinj.base.internal.ByteUtils;
+import org.bitcoinj.base.Difficulty;
 import org.bitcoinj.core.Block;
-import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.base.Sha256Hash;
-import org.bitcoinj.core.StoredBlock;
-import org.bitcoinj.core.VerificationException;
-import org.bitcoinj.store.BlockStore;
-import org.bitcoinj.store.BlockStoreException;
+import org.jspecify.annotations.Nullable;
 
-import java.math.BigInteger;
 import java.time.Instant;
 
 import static org.bitcoinj.base.internal.Preconditions.checkState;
@@ -40,7 +35,7 @@ public class TestNet3Params extends BitcoinNetworkParams {
     public static final int TESTNET_MAJORITY_WINDOW = 100;
     public static final int TESTNET_MAJORITY_REJECT_BLOCK_OUTDATED = 75;
     public static final int TESTNET_MAJORITY_ENFORCE_BLOCK_UPGRADE = 51;
-    private static final long GENESIS_TIME = 1440000002L;
+    private static final Instant GENESIS_TIME = Instant.ofEpochSecond(1440000002L);
     private static final long GENESIS_NONCE = 6556309;
     private static final Sha256Hash GENESIS_HASH = Sha256Hash.wrap("000000ffbb50fc9898cdd36ec163e6ba23230164c0052a28876255b7dcf2cd36");
 
@@ -48,14 +43,11 @@ public class TestNet3Params extends BitcoinNetworkParams {
         super(BitcoinNetwork.TESTNET);
 
         targetTimespan = TARGET_TIMESPAN;
-        maxTarget = ByteUtils.decodeCompactBits(Block.STANDARD_MAX_DIFFICULTY_TARGET_TESTNET);
+        maxTarget = Difficulty.STANDARD_MAX_DIFFICULTY_TARGET_TESTNET;
 
         port = 17777;
         packetMagic = 0x0b110907;
         dumpedPrivateKeyHeader = 239;
-        addressHeader = 111;
-        p2shHeader = 196;
-        segwitAddressHrp = "tgrs";
         spendableCoinbaseDepth = 100;
         bip32HeaderP2PKHpub = 0x043587cf; // The 4 byte header that serializes in base58 to "tpub".
         bip32HeaderP2PKHpriv = 0x04358394; // The 4 byte header that serializes in base58 to "tprv"
@@ -67,14 +59,14 @@ public class TestNet3Params extends BitcoinNetworkParams {
         majorityWindow = TESTNET_MAJORITY_WINDOW;
 
         dnsSeeds = new String[] {
-            "testnet-seed1.groestlcoin.org",
-            "testnet-seed2.groestlcoin.org",
+                "testnet-seed1.groestlcoin.org",
+                "testnet-seed2.groestlcoin.org",
         };
         addrSeeds = null;
 
     }
 
-    private static TestNet3Params instance;
+    @Nullable private static TestNet3Params instance;
     public static synchronized TestNet3Params get() {
         if (instance == null) {
             instance = new TestNet3Params();
@@ -86,32 +78,13 @@ public class TestNet3Params extends BitcoinNetworkParams {
     public Block getGenesisBlock() {
         synchronized (GENESIS_HASH) {
             if (genesisBlock == null) {
-                genesisBlock = Block.createGenesis();
-                genesisBlock.setDifficultyTarget(Block.STANDARD_MAX_DIFFICULTY_TARGET_TESTNET);
+                genesisBlock = Block.createGenesis(GENESIS_TIME, Difficulty.STANDARD_MAX_DIFFICULTY_TARGET_TESTNET,
+                        GENESIS_NONCE);
                 genesisBlock.setVersion(3);
-                genesisBlock.setTime(Instant.ofEpochSecond(GENESIS_TIME));
-                genesisBlock.setNonce(GENESIS_NONCE);
                 checkState(genesisBlock.getHash().equals(GENESIS_HASH), () ->
                         "invalid genesis hash");
             }
         }
         return genesisBlock;
-    }
-
-    // February 16th 2012
-    private static final Instant testnetDiffDate = Instant.ofEpochMilli(1329264000000L);
-
-    @Override
-    public void checkDifficultyTransitions(final StoredBlock storedPrev, final Block nextBlock,
-        final BlockStore blockStore) throws VerificationException, BlockStoreException {
-
-
-        if (nextBlock.getTimeSeconds() > (storedPrev.getHeader().getTimeSeconds() + NetworkParameters.TARGET_SPACING*2)) {
-            verifyDifficulty(nextBlock.getDifficultyTargetAsInteger(), storedPrev, nextBlock);
-            return;
-        }
-
-        else if(storedPrev.getHeight() >= 99999)
-            super.checkDifficultyTransitions(storedPrev, nextBlock, blockStore);
     }
 }

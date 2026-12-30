@@ -17,7 +17,6 @@
 
 package org.bitcoinj.kits;
 
-import com.google.common.io.Closeables;
 import com.google.common.util.concurrent.AbstractIdleService;
 import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.ScriptType;
@@ -44,8 +43,8 @@ import org.bitcoinj.wallet.WalletProtobufSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
+import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
@@ -54,12 +53,12 @@ import java.io.RandomAccessFile;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.channels.FileLock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.bitcoinj.base.internal.Preconditions.checkState;
@@ -94,44 +93,25 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
     protected final ScriptType preferredOutputScriptType;
     protected final KeyChainGroupStructure structure;
     protected final String filePrefix;
-    protected volatile BlockChain vChain;
-    protected volatile SPVBlockStore vStore;
-    protected volatile Wallet vWallet;
-    protected volatile PeerGroup vPeerGroup;
+    protected @Nullable volatile BlockChain vChain;
+    protected @Nullable volatile SPVBlockStore vStore;
+    protected @Nullable volatile Wallet vWallet;
+    protected @Nullable volatile PeerGroup vPeerGroup;
 
     protected final File directory;
-    protected volatile File vWalletFile;
+    protected @Nullable volatile File vWalletFile;
 
     protected boolean useAutoSave = true;
-    protected PeerAddress[] peerAddresses;
+    protected PeerAddress @Nullable[] peerAddresses;
     protected DownloadProgressTracker downloadListener = new DownloadProgressTracker();
     protected boolean autoStop = true;
-    protected InputStream checkpoints;
+    protected @Nullable InputStream checkpoints;
     protected boolean blockingStartup = true;
-    protected String userAgent, version;
-    @Nonnull protected WalletProtobufSerializer.WalletFactory walletFactory = WalletProtobufSerializer.WalletFactory.DEFAULT;
+    protected @Nullable String userAgent, version;
+    protected WalletProtobufSerializer.WalletFactory walletFactory = WalletProtobufSerializer.WalletFactory.DEFAULT;
     @Nullable protected DeterministicSeed restoreFromSeed;
     @Nullable protected DeterministicKey restoreFromKey;
     @Nullable protected PeerDiscovery discovery;
-
-    /**
-     * Creates a new WalletAppKit, with a newly created {@link Context}. Files will be stored in the given directory.
-     * @deprecated Use {@link #WalletAppKit(BitcoinNetwork, ScriptType, KeyChainGroupStructure, File, String)}
-     */
-    @Deprecated
-    public WalletAppKit(NetworkParameters params, File directory, String filePrefix) {
-        this((BitcoinNetwork) params.network(), ScriptType.P2PKH, KeyChainGroupStructure.BIP32, directory, filePrefix);
-    }
-
-    /**
-     * Creates a new WalletAppKit, with a newly created {@link Context}. Files will be stored in the given directory.
-     * @deprecated Use {@link #WalletAppKit(BitcoinNetwork, ScriptType, KeyChainGroupStructure, File, String)}
-     */
-    @Deprecated
-    public WalletAppKit(NetworkParameters params, ScriptType preferredOutputScriptType,
-            @Nullable KeyChainGroupStructure structure, File directory, String filePrefix) {
-        this((BitcoinNetwork) params.network(), preferredOutputScriptType, structure, directory, filePrefix);
-    }
 
     /**
      * Creates a new WalletAppKit, on the specified {@link BitcoinNetwork}. Files will be stored in the given directory.
@@ -233,7 +213,7 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
 
     /** Will only connect to localhost. Cannot be called after startup. */
     public WalletAppKit connectToLocalHost() {
-        return setPeerNodes(PeerAddress.localhost(params));
+        return setPeerNodes(PeerAddress.localhost(network));
     }
 
     /** If true, the wallet will save itself to disk automatically whenever it changes. */
@@ -267,8 +247,13 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
      * (https://bitcoinj.github.io/speeding-up-chain-sync) for further details.
      */
     public WalletAppKit setCheckpoints(InputStream checkpoints) {
-        if (this.checkpoints != null)
-            Closeables.closeQuietly(checkpoints);
+        if (this.checkpoints != null) {
+            try {
+                this.checkpoints.close();
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+        }
         this.checkpoints = Objects.requireNonNull(checkpoints);
         return this;
     }
@@ -300,7 +285,7 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
      * @param walletFactory Factory for making new wallets (Use {@link WalletProtobufSerializer.WalletFactory#DEFAULT} for default behavior)
      * @return WalletAppKit for method chaining purposes
      */
-    public WalletAppKit setWalletFactory(@Nonnull WalletProtobufSerializer.WalletFactory walletFactory) {
+    public WalletAppKit setWalletFactory(WalletProtobufSerializer.@NonNull WalletFactory walletFactory) {
         Objects.requireNonNull(walletFactory);
         this.walletFactory = walletFactory;
         return this;
@@ -408,13 +393,13 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
                 // Initialize the chain file with a checkpoint to speed up first-run sync.
                 Instant time;
                 if (restoreFromSeed != null) {
-                    time = restoreFromSeed.creationTime().orElse(Instant.EPOCH);
+                    time = restoreFromSeed.getCreationTime().orElse(Instant.EPOCH);
                     if (chainFileExists) {
                         log.info("Clearing the chain file in preparation for restore.");
                         vStore.clear();
                     }
                 } else if (restoreFromKey != null) {
-                    time = restoreFromKey.creationTime().orElse(Instant.EPOCH);
+                    time = restoreFromKey.getCreationTime().orElse(Instant.EPOCH);
                     if (chainFileExists) {
                         log.info("Clearing the chain file in preparation for restore.");
                         vStore.clear();
@@ -435,6 +420,7 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
         }
         vChain = new BlockChain(network, vStore);
         vPeerGroup = createPeerGroup();
+        Objects.requireNonNull(vPeerGroup);
         if (this.userAgent != null)
             vPeerGroup.setUserAgent(userAgent, version);
 
@@ -456,6 +442,7 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
         // Start the PeerGroup (asynchronously) and start downloading the blockchain (asynchronously)
         vPeerGroup.startAsync().whenComplete((result, t) -> {
             if (t == null) {
+                Objects.requireNonNull(vPeerGroup);
                 vPeerGroup.startBlockChainDownload(downloadListener);
             } else {
                 throw new RuntimeException(t);
@@ -475,6 +462,7 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
 
         maybeMoveOldWalletOutOfTheWay();
 
+        Objects.requireNonNull(vWalletFile);
         if (vWalletFile.exists()) {
             wallet = loadWallet(shouldReplayWallet);
         } else {
@@ -499,7 +487,7 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
     }
 
     protected void setupAutoSave(Wallet wallet) {
-        wallet.autosaveToFile(vWalletFile, 5, TimeUnit.SECONDS, null);
+        wallet.autosaveToFile(vWalletFile, Duration.ofSeconds(5), null);
     }
 
     private Wallet loadWallet(boolean shouldReplayWallet) throws Exception {
@@ -521,6 +509,7 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
 
     private void maybeMoveOldWalletOutOfTheWay() {
         if (restoreFromSeed == null && restoreFromKey == null) return;
+        Objects.requireNonNull(vWalletFile);
         if (!vWalletFile.exists()) return;
         int counter = 1;
         File newName;
@@ -558,6 +547,9 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
     protected void shutDown() throws Exception {
         // Runs in a separate thread.
         try {
+            Objects.requireNonNull(vPeerGroup);
+            Objects.requireNonNull(vWallet);
+            Objects.requireNonNull(vStore);
             vPeerGroup.stop();
             vWallet.saveToFile(vWalletFile);
             vStore.close();
@@ -591,24 +583,28 @@ public class WalletAppKit extends AbstractIdleService implements Closeable {
     public BlockChain chain() {
         checkState(state() == State.STARTING || state() == State.RUNNING, () ->
                 "cannot call until startup is complete");
+        Objects.requireNonNull(vChain);
         return vChain;
     }
 
     public BlockStore store() {
         checkState(state() == State.STARTING || state() == State.RUNNING, () ->
                 "cannot call until startup is complete");
+        Objects.requireNonNull(vStore);
         return vStore;
     }
 
     public Wallet wallet() {
         checkState(state() == State.STARTING || state() == State.RUNNING, () ->
                 "cannot call until startup is complete");
+        Objects.requireNonNull(vWallet);
         return vWallet;
     }
 
     public PeerGroup peerGroup() {
         checkState(state() == State.STARTING || state() == State.RUNNING, () ->
                 "cannot call until startup is complete");
+        Objects.requireNonNull(vPeerGroup);
         return vPeerGroup;
     }
 

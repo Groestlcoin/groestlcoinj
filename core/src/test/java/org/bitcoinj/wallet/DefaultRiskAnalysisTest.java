@@ -30,6 +30,7 @@ import org.bitcoinj.core.TransactionConfidence;
 import org.bitcoinj.core.TransactionInput;
 import org.bitcoinj.core.TransactionOutput;
 import org.bitcoinj.crypto.TransactionSignature;
+import org.bitcoinj.base.internal.Secp256k1Constants;
 import org.bitcoinj.params.MainNetParams;
 import org.bitcoinj.script.Script;
 import org.bitcoinj.script.ScriptBuilder;
@@ -57,7 +58,7 @@ public class DefaultRiskAnalysisTest {
     private static final NetworkParameters MAINNET = MainNetParams.get();
     private Wallet wallet;
     private final int TIMESTAMP = 1384190189;
-    private static final ECKey key1 = new ECKey();
+    private static final ECKey key1 = ECKey.random();
     private final List<Transaction> NO_DEPS = Collections.emptyList();
 
     @Before
@@ -82,7 +83,7 @@ public class DefaultRiskAnalysisTest {
     public void nonFinal() {
         // Verify that just having a lock time in the future is not enough to be considered risky (it's still final).
         Transaction tx = new Transaction();
-        TransactionInput input = tx.addInput(MAINNET.getGenesisBlock().getTransactions().get(0).getOutput(0));
+        TransactionInput input = tx.addInput(MAINNET.getGenesisBlock().transaction(0).getOutput(0));
         tx.addOutput(COIN, key1);
         tx.setLockTime(TIMESTAMP + 86400);
         DefaultRiskAnalysis analysis = DefaultRiskAnalysis.FACTORY.create(wallet, tx, NO_DEPS);
@@ -90,7 +91,7 @@ public class DefaultRiskAnalysisTest {
         assertNull(analysis.getNonFinal());
 
         // Set a sequence number on the input to make it genuinely non-final. Verify it's risky.
-        input.setSequenceNumber(TransactionInput.NO_SEQUENCE - 1);
+        tx.replaceInput(0, input.withSequence(TransactionInput.NO_SEQUENCE - 1));
         analysis = DefaultRiskAnalysis.FACTORY.create(wallet, tx, NO_DEPS);
         assertEquals(RiskAnalysis.Result.NON_FINAL, analysis.analyze());
         assertEquals(tx, analysis.getNonFinal());
@@ -104,7 +105,9 @@ public class DefaultRiskAnalysisTest {
     @Test
     public void selfCreatedAreNotRisky() {
         Transaction tx = new Transaction();
-        tx.addInput(MAINNET.getGenesisBlock().getTransactions().get(0).getOutput(0)).setSequenceNumber(1);
+        TransactionInput input =
+                tx.addInput(MAINNET.getGenesisBlock().transaction(0).getOutput(0)).withSequence(1);
+        tx.replaceInput(0, input);
         tx.addOutput(COIN, key1);
         tx.setLockTime(TIMESTAMP + 86400);
 
@@ -125,12 +128,14 @@ public class DefaultRiskAnalysisTest {
     public void nonFinalDependency() {
         // Final tx has a dependency that is non-final.
         Transaction tx1 = new Transaction();
-        tx1.addInput(MAINNET.getGenesisBlock().getTransactions().get(0).getOutput(0)).setSequenceNumber(1);
+        TransactionInput input1 =
+                tx1.addInput(MAINNET.getGenesisBlock().transaction(0).getOutput(0)).withSequence(1);
+        tx1.replaceInput(0, input1);
         TransactionOutput output = tx1.addOutput(COIN, key1);
         tx1.setLockTime(TIMESTAMP + 86400);
         Transaction tx2 = new Transaction();
         tx2.addInput(output);
-        tx2.addOutput(COIN, new ECKey());
+        tx2.addOutput(COIN, ECKey.random());
 
         DefaultRiskAnalysis analysis = DefaultRiskAnalysis.FACTORY.create(wallet, tx2, Collections.singletonList(tx1));
         assertEquals(RiskAnalysis.Result.NON_FINAL, analysis.analyze());
@@ -140,17 +145,17 @@ public class DefaultRiskAnalysisTest {
     @Test
     public void nonStandardDust() {
         Transaction standardTx = new Transaction();
-        standardTx.addInput(MAINNET.getGenesisBlock().getTransactions().get(0).getOutput(0));
+        standardTx.addInput(MAINNET.getGenesisBlock().transaction(0).getOutput(0));
         standardTx.addOutput(COIN, key1);
         assertEquals(RiskAnalysis.Result.OK, DefaultRiskAnalysis.FACTORY.create(wallet, standardTx, NO_DEPS).analyze());
 
         Transaction dustTx = new Transaction();
-        dustTx.addInput(MAINNET.getGenesisBlock().getTransactions().get(0).getOutput(0));
+        dustTx.addInput(MAINNET.getGenesisBlock().transaction(0).getOutput(0));
         dustTx.addOutput(Coin.SATOSHI, key1); // 1 Satoshi
         assertEquals(RiskAnalysis.Result.NON_STANDARD, DefaultRiskAnalysis.FACTORY.create(wallet, dustTx, NO_DEPS).analyze());
 
         Transaction edgeCaseTx = new Transaction();
-        edgeCaseTx.addInput(MAINNET.getGenesisBlock().getTransactions().get(0).getOutput(0));
+        edgeCaseTx.addInput(MAINNET.getGenesisBlock().transaction(0).getOutput(0));
         Coin dustThreshold = new TransactionOutput(null, Coin.COIN, key1).getMinNonDustValue();
         edgeCaseTx.addOutput(dustThreshold, key1);
         assertEquals(RiskAnalysis.Result.OK, DefaultRiskAnalysis.FACTORY.create(wallet, edgeCaseTx, NO_DEPS).analyze());
@@ -192,7 +197,7 @@ public class DefaultRiskAnalysisTest {
         // First, a synthetic test.
         TransactionSignature sig = TransactionSignature.dummy();
         Script scriptHighS = ScriptBuilder
-                .createInputScript(new TransactionSignature(sig.r, ECKey.CURVE.getN().subtract(sig.s)));
+                .createInputScript(new TransactionSignature(sig.r, Secp256k1Constants.N.subtract(sig.s)));
         assertEquals(RuleViolation.SIGNATURE_CANONICAL_ENCODING, DefaultRiskAnalysis.isInputStandard(
                 new TransactionInput(null, scriptHighS.program(), TransactionOutPoint.UNCONNECTED)));
 
@@ -209,7 +214,7 @@ public class DefaultRiskAnalysisTest {
                 "010000000200a2be4376b7f47250ad9ad3a83b6aa5eb6a6d139a1f50771704d77aeb8ce76c010000006a4730440220055723d363cd2d4fe4e887270ebdf5c4b99eaf233a5c09f9404f888ec8b839350220763c3794d310b384ce86decfb05787e5bfa5d31983db612a2dde5ffec7f396ae012102ef47e27e0c4bdd6dc83915f185d972d5eb8515c34d17bad584a9312e59f4e0bcffffffff52239451d37757eeacb86d32864ec1ee6b6e131d1e3fee6f1cff512703b71014030000006c493046022100ea266ac4f893d98a623a6fc0e6a961cd5a3f32696721e87e7570a68851917e75022100a928a3c4898be60909347e765f52872a613d8aada66c57a8c8791316d2f298710121038bb455ca101ebbb0ecf7f5c01fa1dcb7d14fbf6b7d7ea52ee56f0148e72a736cffffffff0630b15a00000000001976a9146ae477b690cf85f21c2c01e2c8639a5c18dc884e88ac4f260d00000000001976a91498d08c02ab92a671590adb726dddb719695ee12e88ac65753b00000000001976a9140b2eb4ba6d364c82092f25775f56bc10cd92c8f188ac65753b00000000001976a914d1cb414e22081c6ba3a935635c0f1d837d3c5d9188ac65753b00000000001976a914df9d137a0d279471a2796291874c29759071340b88ac3d753b00000000001976a91459f5aa4815e3aa8e1720e8b82f4ac8e6e904e47d88ac00000000")));
         assertEquals("f29a8df2ea50eca8be173d3c7e341fd8793b8207575e7ebc017e54b072ddce16", tx2.getTxId().toString());
         assertFalse(ECKey.ECDSASignature
-                .decodeFromDER(Script.parse(tx2.getInput(1).getScriptBytes()).chunks().get(0).data)
+                .decodeFromDER(Script.parse(tx2.getInput(1).getScriptBytes()).chunks().get(0).pushData())
                 .isCanonical());
 
         assertEquals(RuleViolation.SIGNATURE_CANONICAL_ENCODING, DefaultRiskAnalysis.isStandard(tx2));
@@ -218,14 +223,14 @@ public class DefaultRiskAnalysisTest {
     @Test
     public void standardOutputs() {
         Transaction tx = new Transaction();
-        tx.addInput(MAINNET.getGenesisBlock().getTransactions().get(0).getOutput(0));
+        tx.addInput(MAINNET.getGenesisBlock().transaction(0).getOutput(0));
         // A pay to address output
         tx.addOutput(Coin.CENT, ScriptBuilder.createP2PKHOutputScript(key1));
         // A P2PK output
         tx.addOutput(Coin.CENT, ScriptBuilder.createP2PKOutputScript(key1));
         tx.addOutput(Coin.CENT, ScriptBuilder.createP2PKOutputScript(key1));
         // 1-of-2 multisig output.
-        List<ECKey> keys = Arrays.asList(key1, new ECKey());
+        List<ECKey> keys = Arrays.asList(key1, ECKey.random());
         tx.addOutput(Coin.CENT, ScriptBuilder.createMultiSigOutputScript(1, keys));
         // 2-of-2 multisig output.
         tx.addOutput(Coin.CENT, ScriptBuilder.createMultiSigOutputScript(2, keys));
@@ -239,7 +244,7 @@ public class DefaultRiskAnalysisTest {
     @Test
     public void optInFullRBF() {
         Transaction tx = FakeTxBuilder.createFakeTx(MAINNET.network());
-        tx.getInput(0).setSequenceNumber(TransactionInput.NO_SEQUENCE - 2);
+        tx.replaceInput(0, tx.getInput(0).withSequence(TransactionInput.NO_SEQUENCE - 2));
         DefaultRiskAnalysis analysis = DefaultRiskAnalysis.FACTORY.create(wallet, tx, NO_DEPS);
         assertEquals(RiskAnalysis.Result.NON_FINAL, analysis.analyze());
         assertEquals(tx, analysis.getNonFinal());
@@ -251,11 +256,11 @@ public class DefaultRiskAnalysisTest {
         tx.setVersion(2);
         checkState(!tx.hasRelativeLockTime());
 
-        tx.getInput(0).setSequenceNumber(TransactionInput.NO_SEQUENCE);
+        tx.replaceInput(0, tx.getInput(0).withSequence(TransactionInput.NO_SEQUENCE));
         DefaultRiskAnalysis analysis = DefaultRiskAnalysis.FACTORY.create(wallet, tx, NO_DEPS);
         assertEquals(RiskAnalysis.Result.OK, analysis.analyze());
 
-        tx.getInput(0).setSequenceNumber(0);
+        tx.replaceInput(0, tx.getInput(0).withSequence(0));
         analysis = DefaultRiskAnalysis.FACTORY.create(wallet, tx, NO_DEPS);
         assertEquals(RiskAnalysis.Result.NON_FINAL, analysis.analyze());
         assertEquals(tx, analysis.getNonFinal());

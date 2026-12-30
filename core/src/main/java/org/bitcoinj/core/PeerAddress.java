@@ -17,14 +17,14 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.io.BaseEncoding;
+import org.bitcoinj.base.Network;
 import org.bitcoinj.base.VarInt;
 import org.bitcoinj.base.internal.Buffers;
 import org.bitcoinj.base.internal.TimeUtils;
-import org.bitcoinj.crypto.internal.CryptoUtils;
 import org.bitcoinj.base.internal.ByteUtils;
+import org.bitcoinj.core.internal.TorUtils;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
@@ -47,7 +47,7 @@ import static org.bitcoinj.base.internal.Preconditions.checkArgument;
  * A PeerAddress holds an IP address and port number representing the network location of
  * a peer in the Bitcoin P2P network. It exists primarily for serialization purposes.
  * <p>
- * Instances of this class are not safe for use by multiple threads.
+ * This class is immutable and thread-safe.
  */
 public class PeerAddress {
     @Nullable
@@ -58,7 +58,6 @@ public class PeerAddress {
     private final Services services;
     private final Instant time;
 
-    private static final BaseEncoding BASE32 = BaseEncoding.base32().omitPadding().lowerCase();
     private static final byte[] ONIONCAT_PREFIX = ByteUtils.parseHex("fd87d87eeb43");
 
     // BIP-155 reserved network IDs, see: https://github.com/bitcoin/bips/blob/master/bip-0155.mediawiki
@@ -81,6 +80,23 @@ public class PeerAddress {
                 .filter(id -> id.value == value)
                 .findFirst();
         }
+    }
+
+    /**
+     * Constructs a simple peer address from the given IP address for the given {@link Network}, but without services.
+     * The time is set to current time.
+     *
+     * @param addr ip address of peer
+     * @param network Network is used to determine the port the peer is listening on
+     * @return simple peer address
+     */
+    public static PeerAddress simple(InetAddress addr, Network network) {
+        return new PeerAddress(
+                Objects.requireNonNull(addr),
+                null,
+                NetworkParameters.of(network).port,
+                Services.none(),
+                TimeUtils.currentTime().truncatedTo(ChronoUnit.SECONDS));
     }
 
     /**
@@ -191,18 +207,13 @@ public class PeerAddress {
                     case TORV2:
                         if (addrLen != 10)
                             throw new ProtocolException("invalid length of TORv2 address: " + addrLen);
-                        hostname = BASE32.encode(addrBytes) + ".onion";
+                        hostname = TorUtils.encodeOnionUrlV2(addrBytes);
                         addr = null;
                         break;
                     case TORV3:
                         if (addrLen != 32)
                             throw new ProtocolException("invalid length of TORv3 address: " + addrLen);
-                        byte torVersion = 0x03;
-                        byte[] onionAddress = new byte[35];
-                        System.arraycopy(addrBytes, 0, onionAddress, 0, 32);
-                        System.arraycopy(CryptoUtils.onionChecksum(addrBytes, torVersion), 0, onionAddress, 32, 2);
-                        onionAddress[34] = torVersion;
-                        hostname = BASE32.encode(onionAddress) + ".onion";
+                        hostname = TorUtils.encodeOnionUrlV3(addrBytes);
                         addr = null;
                         break;
                     case I2P:
@@ -222,7 +233,7 @@ public class PeerAddress {
             byte[] addrBytes = Buffers.readBytes(payload, 16);
             if (Arrays.equals(ONIONCAT_PREFIX, Arrays.copyOf(addrBytes, 6))) {
                 byte[] onionAddress = Arrays.copyOfRange(addrBytes, 6, 16);
-                hostname = BASE32.encode(onionAddress) + ".onion";
+                hostname = TorUtils.encodeOnionUrlV2(onionAddress);
             } else {
                 addr = getByAddress(addrBytes);
                 hostname = null;
@@ -238,6 +249,17 @@ public class PeerAddress {
         this.port = port;
         this.services = services;
         this.time = time;
+    }
+
+    /**
+     * Get the address for a localhost peer for a specified {@link Network}.
+     * <p>
+     * The {@code Network} determines the port the peer should be running on.
+     * @param network the network the peer is running on.
+     * @return peer address
+     */
+    public static PeerAddress localhost(Network network) {
+        return localhost(NetworkParameters.of(network));
     }
 
     public static PeerAddress localhost(NetworkParameters params) {
@@ -273,24 +295,17 @@ public class PeerAddress {
                     throw new IllegalStateException();
                 }
             } else if (addr == null && hostname != null && hostname.toLowerCase(Locale.ROOT).endsWith(".onion")) {
-                byte[] onionAddress = BASE32.decode(hostname.substring(0, hostname.length() - 6));
+                byte[] onionAddress = TorUtils.decodeOnionUrl(hostname);
                 if (onionAddress.length == 10) {
                     // TORv2
                     buf.put((byte) 0x03);
                     VarInt.of(10).write(buf);
                     buf.put(onionAddress);
-                } else if (onionAddress.length == 32 + 2 + 1) {
+                } else if (onionAddress.length == 32) {
                     // TORv3
                     buf.put((byte) 0x04);
                     VarInt.of(32).write(buf);
-                    byte[] pubkey = Arrays.copyOfRange(onionAddress, 0, 32);
-                    byte[] checksum = Arrays.copyOfRange(onionAddress, 32, 34);
-                    byte torVersion = onionAddress[34];
-                    if (torVersion != 0x03)
-                        throw new IllegalStateException("version");
-                    if (!Arrays.equals(checksum, CryptoUtils.onionChecksum(pubkey, torVersion)))
-                        throw new IllegalStateException("checksum");
-                    buf.put(pubkey);
+                    buf.put(onionAddress);
                 } else {
                     throw new IllegalStateException();
                 }
@@ -305,7 +320,7 @@ public class PeerAddress {
                 byte[] ipBytes = addr.getAddress();
                 buf.put(mapIntoIPv6(ipBytes));
             } else if (hostname != null && hostname.toLowerCase(Locale.ROOT).endsWith(".onion")) {
-                byte[] onionAddress = BASE32.decode(hostname.substring(0, hostname.length() - 6));
+                byte[] onionAddress = TorUtils.decodeOnionUrl(hostname);
                 if (onionAddress.length == 10) {
                     // TORv2
                     buf.put(ONIONCAT_PREFIX);
@@ -358,13 +373,9 @@ public class PeerAddress {
                     throw new IllegalStateException();
                 }
             } else if (addr == null && hostname != null && hostname.toLowerCase(Locale.ROOT).endsWith(".onion")) {
-                byte[] onionAddress = BASE32.decode(hostname.substring(0, hostname.length() - 6));
-                if (onionAddress.length == 10) {
-                    // TORv2
-                    size += VarInt.sizeOf(10) + 10;
-                } else if (onionAddress.length == 32 + 2 + 1) {
-                    // TORv3
-                    size += VarInt.sizeOf(32) + 32;
+                byte[] onionAddress = TorUtils.decodeOnionUrl(hostname);
+                if (onionAddress.length == 10 || onionAddress.length == 32) {
+                    size += Buffers.lengthPrefixedBytesSize(onionAddress);
                 } else {
                     throw new IllegalStateException();
                 }
@@ -430,12 +441,6 @@ public class PeerAddress {
      */
     public Instant time() {
         return time;
-    }
-
-    /** @deprecated use {@link #time()} */
-    @Deprecated
-    public long getTime() {
-        return time.getEpochSecond();
     }
 
     @Override

@@ -67,101 +67,101 @@ public class ChildKeyDerivationTest {
             //////////////////////////////////////////////////////////////////////////
             // Start with an extended PRIVATE key
             DeterministicKey ekprv = HDKeyDerivation.createMasterPrivKeyFromBytes(priv, chain);
-            assertEquals("m", ekprv.getPath().toString());
+            assertEquals("m", ekprv.fullPath().toString());
 
             // Create two accounts
             DeterministicKey ekprv_0 = HDKeyDerivation.deriveChildKey(ekprv, 0);
-            assertEquals("m/0", ekprv_0.getPath().toString());
+            assertEquals("m/0", ekprv_0.fullPath().toString());
             DeterministicKey ekprv_1 = HDKeyDerivation.deriveChildKey(ekprv, 1);
-            assertEquals("m/1", ekprv_1.getPath().toString());
+            assertEquals("m/1", ekprv_1.fullPath().toString());
 
             // Create internal and external chain on Account 0
             DeterministicKey ekprv_0_EX = HDKeyDerivation.deriveChildKey(ekprv_0, HDW_CHAIN_EXTERNAL);
-            assertEquals("m/0/0", ekprv_0_EX.getPath().toString());
+            assertEquals("m/0/0", ekprv_0_EX.fullPath().toString());
             DeterministicKey ekprv_0_IN = HDKeyDerivation.deriveChildKey(ekprv_0, HDW_CHAIN_INTERNAL);
-            assertEquals("m/0/1", ekprv_0_IN.getPath().toString());
+            assertEquals("m/0/1", ekprv_0_IN.fullPath().toString());
 
             // Create three addresses on external chain
             DeterministicKey ekprv_0_EX_0 = HDKeyDerivation.deriveChildKey(ekprv_0_EX, 0);
-            assertEquals("m/0/0/0", ekprv_0_EX_0.getPath().toString());
+            assertEquals("m/0/0/0", ekprv_0_EX_0.fullPath().toString());
             DeterministicKey ekprv_0_EX_1 = HDKeyDerivation.deriveChildKey(ekprv_0_EX, 1);
-            assertEquals("m/0/0/1", ekprv_0_EX_1.getPath().toString());
+            assertEquals("m/0/0/1", ekprv_0_EX_1.fullPath().toString());
             DeterministicKey ekprv_0_EX_2 = HDKeyDerivation.deriveChildKey(ekprv_0_EX, 2);
-            assertEquals("m/0/0/2", ekprv_0_EX_2.getPath().toString());
+            assertEquals("m/0/0/2", ekprv_0_EX_2.fullPath().toString());
 
             // Create three addresses on internal chain
             DeterministicKey ekprv_0_IN_0 = HDKeyDerivation.deriveChildKey(ekprv_0_IN, 0);
-            assertEquals("m/0/1/0", ekprv_0_IN_0.getPath().toString());
+            assertEquals("m/0/1/0", ekprv_0_IN_0.fullPath().toString());
             DeterministicKey ekprv_0_IN_1 = HDKeyDerivation.deriveChildKey(ekprv_0_IN, 1);
-            assertEquals("m/0/1/1", ekprv_0_IN_1.getPath().toString());
+            assertEquals("m/0/1/1", ekprv_0_IN_1.fullPath().toString());
             DeterministicKey ekprv_0_IN_2 = HDKeyDerivation.deriveChildKey(ekprv_0_IN, 2);
-            assertEquals("m/0/1/2", ekprv_0_IN_2.getPath().toString());
+            assertEquals("m/0/1/2", ekprv_0_IN_2.fullPath().toString());
 
             // Now add a few more addresses with very large indices
             DeterministicKey ekprv_1_IN = HDKeyDerivation.deriveChildKey(ekprv_1, HDW_CHAIN_INTERNAL);
-            assertEquals("m/1/1", ekprv_1_IN.getPath().toString());
+            assertEquals("m/1/1", ekprv_1_IN.fullPath().toString());
             DeterministicKey ekprv_1_IN_4095 = HDKeyDerivation.deriveChildKey(ekprv_1_IN, 4095);
-            assertEquals("m/1/1/4095", ekprv_1_IN_4095.getPath().toString());
+            assertEquals("m/1/1/4095", ekprv_1_IN_4095.fullPath().toString());
 
             //////////////////////////////////////////////////////////////////////////
             // Repeat the above with PUBLIC key
-            DeterministicKey ekpub = HDKeyDerivation.createMasterPubKeyFromBytes(HDUtils.toCompressed(pub), chain);
-            assertEquals("M", ekpub.getPath().toString());
+            DeterministicKey ekpub = HDKeyDerivation.createMasterPubKeyFromBytes(toCompressed(pub), chain);
+            assertEquals("M", ekpub.fullPath().toString());
 
             // Create two accounts
             DeterministicKey ekpub_0 = HDKeyDerivation.deriveChildKey(ekpub, 0);
-            assertEquals("M/0", ekpub_0.getPath().toString());
+            assertEquals("M/0", ekpub_0.fullPath().toString());
             DeterministicKey ekpub_1 = HDKeyDerivation.deriveChildKey(ekpub, 1);
-            assertEquals("M/1", ekpub_1.getPath().toString());
+            assertEquals("M/1", ekpub_1.fullPath().toString());
 
             // Create internal and external chain on Account 0
             DeterministicKey ekpub_0_EX = HDKeyDerivation.deriveChildKey(ekpub_0, HDW_CHAIN_EXTERNAL);
-            assertEquals("M/0/0", ekpub_0_EX.getPath().toString());
+            assertEquals("M/0/0", ekpub_0_EX.fullPath().toString());
             DeterministicKey ekpub_0_IN = HDKeyDerivation.deriveChildKey(ekpub_0, HDW_CHAIN_INTERNAL);
-            assertEquals("M/0/1", ekpub_0_IN.getPath().toString());
+            assertEquals("M/0/1", ekpub_0_IN.fullPath().toString());
 
             // Create three addresses on external chain
             DeterministicKey ekpub_0_EX_0 = HDKeyDerivation.deriveChildKey(ekpub_0_EX, 0);
-            assertEquals("M/0/0/0", ekpub_0_EX_0.getPath().toString());
+            assertEquals("M/0/0/0", ekpub_0_EX_0.fullPath().toString());
             DeterministicKey ekpub_0_EX_1 = HDKeyDerivation.deriveChildKey(ekpub_0_EX, 1);
-            assertEquals("M/0/0/1", ekpub_0_EX_1.getPath().toString());
+            assertEquals("M/0/0/1", ekpub_0_EX_1.fullPath().toString());
             DeterministicKey ekpub_0_EX_2 = HDKeyDerivation.deriveChildKey(ekpub_0_EX, 2);
-            assertEquals("M/0/0/2", ekpub_0_EX_2.getPath().toString());
+            assertEquals("M/0/0/2", ekpub_0_EX_2.fullPath().toString());
 
             // Create three addresses on internal chain
             DeterministicKey ekpub_0_IN_0 = HDKeyDerivation.deriveChildKey(ekpub_0_IN, 0);
-            assertEquals("M/0/1/0", ekpub_0_IN_0.getPath().toString());
+            assertEquals("M/0/1/0", ekpub_0_IN_0.fullPath().toString());
             DeterministicKey ekpub_0_IN_1 = HDKeyDerivation.deriveChildKey(ekpub_0_IN, 1);
-            assertEquals("M/0/1/1", ekpub_0_IN_1.getPath().toString());
+            assertEquals("M/0/1/1", ekpub_0_IN_1.fullPath().toString());
             DeterministicKey ekpub_0_IN_2 = HDKeyDerivation.deriveChildKey(ekpub_0_IN, 2);
-            assertEquals("M/0/1/2", ekpub_0_IN_2.getPath().toString());
+            assertEquals("M/0/1/2", ekpub_0_IN_2.fullPath().toString());
 
             // Now add a few more addresses with very large indices
             DeterministicKey ekpub_1_IN = HDKeyDerivation.deriveChildKey(ekpub_1, HDW_CHAIN_INTERNAL);
-            assertEquals("M/1/1", ekpub_1_IN.getPath().toString());
+            assertEquals("M/1/1", ekpub_1_IN.fullPath().toString());
             DeterministicKey ekpub_1_IN_4095 = HDKeyDerivation.deriveChildKey(ekpub_1_IN, 4095);
-            assertEquals("M/1/1/4095", ekpub_1_IN_4095.getPath().toString());
+            assertEquals("M/1/1/4095", ekpub_1_IN_4095.fullPath().toString());
 
-            assertEquals(hexEncodePub(ekprv.dropPrivateBytes().dropParent()), hexEncodePub(ekpub));
-            assertEquals(hexEncodePub(ekprv_0.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_0));
-            assertEquals(hexEncodePub(ekprv_1.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_1));
-            assertEquals(hexEncodePub(ekprv_0_IN.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_0_IN));
-            assertEquals(hexEncodePub(ekprv_0_IN_0.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_0_IN_0));
-            assertEquals(hexEncodePub(ekprv_0_IN_1.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_0_IN_1));
-            assertEquals(hexEncodePub(ekprv_0_IN_2.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_0_IN_2));
-            assertEquals(hexEncodePub(ekprv_0_EX_0.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_0_EX_0));
-            assertEquals(hexEncodePub(ekprv_0_EX_1.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_0_EX_1));
-            assertEquals(hexEncodePub(ekprv_0_EX_2.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_0_EX_2));
-            assertEquals(hexEncodePub(ekprv_1_IN.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_1_IN));
-            assertEquals(hexEncodePub(ekprv_1_IN_4095.dropPrivateBytes().dropParent()), hexEncodePub(ekpub_1_IN_4095));
+            assertEquals(hexEncodePub(ekprv.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub));
+            assertEquals(hexEncodePub(ekprv_0.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_0));
+            assertEquals(hexEncodePub(ekprv_1.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_1));
+            assertEquals(hexEncodePub(ekprv_0_IN.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_0_IN));
+            assertEquals(hexEncodePub(ekprv_0_IN_0.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_0_IN_0));
+            assertEquals(hexEncodePub(ekprv_0_IN_1.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_0_IN_1));
+            assertEquals(hexEncodePub(ekprv_0_IN_2.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_0_IN_2));
+            assertEquals(hexEncodePub(ekprv_0_EX_0.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_0_EX_0));
+            assertEquals(hexEncodePub(ekprv_0_EX_1.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_0_EX_1));
+            assertEquals(hexEncodePub(ekprv_0_EX_2.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_0_EX_2));
+            assertEquals(hexEncodePub(ekprv_1_IN.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_1_IN));
+            assertEquals(hexEncodePub(ekprv_1_IN_4095.withoutPrivateKey().withoutParent()), hexEncodePub(ekpub_1_IN_4095));
         }
     }
 
     @Test
     public void inverseEqualsNormal() {
         DeterministicKey key1 = HDKeyDerivation.createMasterPrivateKey("Wired / Aug 13th 2014 / Snowden: I Left the NSA Clues, But They Couldn't Find Them".getBytes());
-        HDKeyDerivation.RawKeyBytes key2 = HDKeyDerivation.deriveChildKeyBytesFromPublic(key1.dropPrivateBytes().dropParent(), ChildNumber.ZERO, HDKeyDerivation.PublicDeriveMode.NORMAL);
-        HDKeyDerivation.RawKeyBytes key3 = HDKeyDerivation.deriveChildKeyBytesFromPublic(key1.dropPrivateBytes().dropParent(), ChildNumber.ZERO, HDKeyDerivation.PublicDeriveMode.WITH_INVERSION);
+        HDKeyDerivation.RawKeyBytes key2 = HDKeyDerivation.deriveChildKeyBytesFromPublic(key1.withoutPrivateKey().withoutParent(), ChildNumber.ZERO, HDKeyDerivation.PublicDeriveMode.NORMAL);
+        HDKeyDerivation.RawKeyBytes key3 = HDKeyDerivation.deriveChildKeyBytesFromPublic(key1.withoutPrivateKey().withoutParent(), ChildNumber.ZERO, HDKeyDerivation.PublicDeriveMode.WITH_INVERSION);
         assertArrayEquals(key2.keyBytes, key3.keyBytes);
         assertArrayEquals(key2.chainCode, key3.chainCode);
     }
@@ -200,34 +200,49 @@ public class ChildKeyDerivationTest {
     public void pubOnlyDerivation() {
         DeterministicKey key1 = HDKeyDerivation.createMasterPrivateKey("satoshi lives!".getBytes());
         assertFalse(key1.isPubKeyOnly());
+        assertEquals(0,key1.getDepth());
         DeterministicKey key2 = HDKeyDerivation.deriveChildKey(key1, ChildNumber.ZERO_HARDENED);
         assertFalse(key2.isPubKeyOnly());
+        assertEquals(1, key2.getDepth());
         DeterministicKey key3 = HDKeyDerivation.deriveChildKey(key2, ChildNumber.ZERO);
         assertFalse(key3.isPubKeyOnly());
+        assertEquals(2, key3.getDepth());
 
-        key2 = key2.dropPrivateBytes();
+        key2 = key2.withoutPrivateKey();
         assertFalse(key2.isPubKeyOnly());   // still got private key bytes from the parents!
+        assertEquals(1, key2.getDepth());
 
         // pubkey2 got its cached private key bytes (if any) dropped, and now it'll lose its parent too, so now it
         // becomes a true pubkey-only object.
-        DeterministicKey pubkey2 = key2.dropParent();
+        DeterministicKey pubkey2 = key2.withoutParent();
+        assertEquals(1, pubkey2.getDepth());
 
         DeterministicKey pubkey3 = HDKeyDerivation.deriveChildKey(pubkey2, ChildNumber.ZERO);
         assertTrue(pubkey3.isPubKeyOnly());
-        assertEquals(key3.getPubKeyPoint(), pubkey3.getPubKeyPoint());
+        assertEquals(2, pubkey3.getDepth());
+        assertEquals(key3.getW(), pubkey3.getW());
     }
 
     @Test
-    public void testSerializationMainAndTestNetworks() {
-        DeterministicKey key1 = HDKeyDerivation.createMasterPrivateKey("satoshi lives!".getBytes());
-        String pub58 = key1.serializePubB58(MAINNET);
-        String priv58 = key1.serializePrivB58(MAINNET);
+    public void serializePubB58_deserializeB58() {
+        DeterministicKey key = HDKeyDerivation.createMasterPrivateKey("satoshi lives!".getBytes());
+        key.clearCreationTime();
+
+        // mainnet
+        String pub58 = key.serializePubB58(MAINNET);
+        String priv58 = key.serializePrivB58(MAINNET);
         assertEquals("xpub661MyMwAqRbcF7mq7Aejj5xZNzFfgi3ABamE9FedDHVmViSzSxYTgAQGcATDo2J821q7Y9EAagjg5EP3L7uBZk11PxZU3hikL59dewcFv2z", pub58);
         assertEquals("xprv9s21ZrQH143K2dhN197jMx1ppxRBHFKJpMqdLsF1ewxncv7quRED8N5nksxphju3W7naj1arF56L5PUEWfuSk8h73Sb2uh7bSwyXNtkNfpc", priv58);
-        pub58 = key1.serializePubB58(TESTNET);
-        priv58 = key1.serializePrivB58(TESTNET);
+        assertEquals(key, DeterministicKey.deserializeB58(priv58, MAINNET));
+        assertEquals(key.dropPrivateBytes(), DeterministicKey.deserializeB58(pub58, MAINNET));
+
+        // testnet
+        pub58 = key.serializePubB58(TESTNET);
+        priv58 = key.serializePrivB58(TESTNET);
         assertEquals("tpubD6NzVbkrYhZ4WuxgZMdpw1Hvi7MKg6YDjDMXVohmZCFfF17hXBPYpc56rCY1KXFMovN29ik37nZimQseiykRTBTJTZJmjENyv2k3Qz32A3r", pub58);
         assertEquals("tprv8ZgxMBicQKsPdSvtfhyEXbdp95qPWmMK9ukkDHfU8vTGQWrvtnZxe7TEg48Ui7HMsZKMj7CcQRg8YF1ydtFPZBxha5oLa3qeN3iwpdhpKXD", priv58);
+        assertEquals(key, DeterministicKey.deserializeB58(priv58, TESTNET));
+        assertEquals(key.dropPrivateBytes(), DeterministicKey.deserializeB58(pub58, TESTNET));
     }
 
     @Test
@@ -250,12 +265,12 @@ public class ChildKeyDerivationTest {
             assertArrayEquals(new byte[]{4, -120, -83, -28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 57, -68, 93, -104, -97, 31, -105, -18, 109, 112, 104, 45, -77, -77, 18, 85, -29, -120, 86, -113, 26, 48, -18, -79, -110, -6, -27, 87, 86, 24, 124, 99, 0, -96, -75, 47, 90, -49, 92, -74, 92, -128, -125, 23, 38, -10, 97, -66, -19, 50, -112, 30, -111, -57, -124, 118, -86, 126, -35, -4, -51, 19, 109, 67, 116}, priv);
             assertEquals(DeterministicKey.deserializeB58(null, priv58, network), key1);
             assertEquals(DeterministicKey.deserializeB58(priv58, network), key1);
-            assertEquals(DeterministicKey.deserializeB58(null, pub58, network).getPubKeyPoint(), key1.getPubKeyPoint());
-            assertEquals(DeterministicKey.deserializeB58(pub58, network).getPubKeyPoint(), key1.getPubKeyPoint());
+            assertEquals(DeterministicKey.deserializeB58(null, pub58, network).getW(), key1.getW());
+            assertEquals(DeterministicKey.deserializeB58(pub58, network).getW(), key1.getW());
             assertEquals(DeterministicKey.deserialize(network, priv, null), key1);
             assertEquals(DeterministicKey.deserialize(network, priv), key1);
-            assertEquals(DeterministicKey.deserialize(network, pub, null).getPubKeyPoint(), key1.getPubKeyPoint());
-            assertEquals(DeterministicKey.deserialize(network, pub).getPubKeyPoint(), key1.getPubKeyPoint());
+            assertEquals(DeterministicKey.deserialize(network, pub, null).getW(), key1.getW());
+            assertEquals(DeterministicKey.deserialize(network, pub).getW(), key1.getW());
         }
         {
             final String pub58 = key2.serializePubB58(network);
@@ -263,9 +278,9 @@ public class ChildKeyDerivationTest {
             final byte[] pub = key2.serialize(network, true);
             final byte[] priv = key2.serialize(network, false);
             assertEquals(DeterministicKey.deserializeB58(key1, priv58, network), key2);
-            assertEquals(DeterministicKey.deserializeB58(key1, pub58, network).getPubKeyPoint(), key2.getPubKeyPoint());
+            assertEquals(DeterministicKey.deserializeB58(key1, pub58, network).getW(), key2.getW());
             assertEquals(DeterministicKey.deserialize(network, priv, key1), key2);
-            assertEquals(DeterministicKey.deserialize(network, pub, key1).getPubKeyPoint(), key2.getPubKeyPoint());
+            assertEquals(DeterministicKey.deserialize(network, pub, key1).getW(), key2.getW());
         }
     }
 
@@ -305,7 +320,7 @@ public class ChildKeyDerivationTest {
         assertEquals("Parent fingerprint of deserialized parentless private HD key is wrong",
                           key.getParentFingerprint(), 0xbef5a2f9);
 
-        // These encodings are of the the root key of that hierarchy
+        // These encodings are of the root key of that hierarchy
         assertEquals("Parent fingerprint of root node public HD key should be zero",
                           DeterministicKey.deserializeB58("xpub661MyMwAqRbcFW31YEwpkMuc5THy2PSt5bDMsktWQcFF8syAmRUapSCGu8ED9W6oDMSgv6Zz8idoc4a6mr8BDzTJY47LJhkJ8UB7WEnLmau", MAINNET).getParentFingerprint(),
                           0);
@@ -317,5 +332,9 @@ public class ChildKeyDerivationTest {
 
     private static String hexEncodePub(DeterministicKey pubKey) {
         return ByteUtils.formatHex(pubKey.getPubKey());
+    }
+
+    private static byte[] toCompressed(byte[] uncompressedPoint) {
+        return ECKey.ecDomainParameters().getCurve().decodePoint(uncompressedPoint).getEncoded(true);
     }
 }

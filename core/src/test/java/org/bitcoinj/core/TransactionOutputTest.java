@@ -27,11 +27,10 @@ import org.bitcoinj.crypto.ECKey;
 import org.bitcoinj.script.Script;
 import org.bitcoinj.script.ScriptBuilder;
 import org.bitcoinj.script.ScriptPattern;
+import org.bitcoinj.store.BlockStoreException;
 import org.bitcoinj.testing.TestWithWallet;
 import org.bitcoinj.wallet.SendRequest;
 import org.hamcrest.CoreMatchers;
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -50,24 +49,17 @@ import static org.junit.Assert.assertTrue;
 @RunWith(JUnitParamsRunner.class)
 public class TransactionOutputTest extends TestWithWallet {
 
-    @Before
-    public void setUp() throws Exception {
-        super.setUp();
-    }
-
-    @After
-    public void tearDown() throws Exception {
-        super.tearDown();
+    public TransactionOutputTest() throws BlockStoreException {
     }
 
     @Test
     public void testMultiSigOutputToString() throws Exception {
         sendMoneyToWallet(AbstractBlockChain.NewBlockType.BEST_CHAIN, Coin.COIN);
-        ECKey myKey = new ECKey();
+        ECKey myKey = ECKey.random();
         this.wallet.importKey(myKey);
 
         // Simulate another signatory
-        ECKey otherKey = new ECKey();
+        ECKey otherKey = ECKey.random();
 
         // Create multi-sig transaction
         Transaction multiSigTransaction = new Transaction();
@@ -116,20 +108,23 @@ public class TransactionOutputTest extends TestWithWallet {
 
     @Test
     public void toString_() {
-        TransactionOutput p2pk = new TransactionOutput(null, Coin.COIN, myKey);
-        p2pk.toString();
-        TransactionOutput p2pkh = new TransactionOutput(null, Coin.COIN, myKey.toAddress(ScriptType.P2PKH,
-                BitcoinNetwork.TESTNET));
-        p2pkh.toString();
-        TransactionOutput p2wpkh = new TransactionOutput(null, Coin.COIN, myKey.toAddress(ScriptType.P2WPKH,
-                BitcoinNetwork.TESTNET));
-        p2wpkh.toString();
+        String p2pk = new TransactionOutput(null, Coin.COIN, myKey).toString();
+        assertTrue("p2pk string unexpected format: " + p2pk,
+            p2pk.matches("TxOut of 1\\.00 GRS to pubkey [0-9a-f]+ script:PUSHDATA\\(33\\)\\[[0-9a-f]+] CHECKSIG"));
+
+        String p2pkh = new TransactionOutput(null, Coin.COIN, myKey.toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET)).toString();
+        assertTrue("p2pkh string unexpected format: " + p2pkh,
+            p2pkh.matches("TxOut of 1\\.00 GRS to P2PKH script:DUP HASH160 PUSHDATA\\(20\\)\\[[0-9a-f]+] EQUALVERIFY CHECKSIG"));
+
+        String p2wpkh = new TransactionOutput(null, Coin.COIN, myKey.toAddress(ScriptType.P2WPKH, BitcoinNetwork.TESTNET)).toString();
+        assertTrue("p2wpkh string unexpected format: " + p2wpkh,
+            p2wpkh.matches("TxOut of 1\\.00 GRS to P2WPKH script:0\\[] PUSHDATA\\(20\\)\\[[0-9a-f]+]"));
     }
 
     @Test
     @Parameters(method = "randomOutputs")
     public void write(TransactionOutput output) {
-        ByteBuffer buf = ByteBuffer.allocate(output.getMessageSize());
+        ByteBuffer buf = ByteBuffer.allocate(output.messageSize());
         output.write(buf);
         assertFalse(buf.hasRemaining());
     }

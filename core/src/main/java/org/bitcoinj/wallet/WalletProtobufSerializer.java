@@ -25,7 +25,6 @@ import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.Coin;
 import org.bitcoinj.base.Network;
 import org.bitcoinj.core.LockTime;
-import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.PeerAddress;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.core.Services;
@@ -38,16 +37,16 @@ import org.bitcoinj.core.TransactionOutput;
 import org.bitcoinj.core.TransactionWitness;
 import org.bitcoinj.crypto.KeyCrypter;
 import org.bitcoinj.crypto.KeyCrypterScrypt;
-import org.bitcoinj.params.BitcoinNetworkParams;
 import org.bitcoinj.script.Script;
 import org.bitcoinj.script.ScriptException;
 import org.bitcoinj.utils.ExchangeRate;
 import org.bitcoinj.base.utils.Fiat;
-import org.bitcoinj.wallet.Protos.Wallet.EncryptionType;
+import org.bitcoinj.protobuf.wallet.Protos;
+import org.bitcoinj.protobuf.wallet.Protos.Wallet.EncryptionType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -59,7 +58,6 @@ import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -103,10 +101,6 @@ public class WalletProtobufSerializer {
     @FunctionalInterface
     public interface WalletFactory {
         Wallet create(Network network, KeyChainGroup keyChainGroup);
-        @Deprecated
-        default Wallet create(NetworkParameters params, KeyChainGroup keyChainGroup) {
-            return create(params.network(), keyChainGroup);
-        }
         WalletFactory DEFAULT = Wallet::new;
     }
 
@@ -218,10 +212,10 @@ public class WalletProtobufSerializer {
             walletBuilder.setEncryptionType(EncryptionType.UNENCRYPTED);
         } else {
             // The wallet is encrypted.
-            walletBuilder.setEncryptionType(keyCrypter.getUnderstoodEncryptionType());
+            walletBuilder.setEncryptionType(walletEncryptionType(keyCrypter.getUnderstoodEncryptionType()));
             if (keyCrypter instanceof KeyCrypterScrypt) {
                 KeyCrypterScrypt keyCrypterScrypt = (KeyCrypterScrypt) keyCrypter;
-                walletBuilder.setEncryptionParameters(keyCrypterScrypt.getScryptParameters());
+                walletBuilder.setEncryptionParameters(scryptParametersToProtobuf(keyCrypterScrypt.getScryptParameters()));
             } else {
                 // Some other form of encryption has been specified that we do not know how to persist.
                 throw new RuntimeException("The wallet has encryption of type '" + keyCrypter.getUnderstoodEncryptionType() + "' but this WalletProtobufSerializer does not know how to persist this.");
@@ -245,6 +239,34 @@ public class WalletProtobufSerializer {
         walletBuilder.setVersion(wallet.getVersion());
 
         return walletBuilder.build();
+    }
+
+    /**
+     * Map {@link KeyCrypter.EncryptionType} to {@link Protos.Wallet.EncryptionType}.
+     */
+    private static Protos.Wallet.EncryptionType walletEncryptionType(KeyCrypter.EncryptionType type) {
+        switch (type) {
+            case UNENCRYPTED: return Protos.Wallet.EncryptionType.UNENCRYPTED;
+            case ENCRYPTED_SCRYPT_AES: return Protos.Wallet.EncryptionType.ENCRYPTED_SCRYPT_AES;
+            default: throw new IllegalArgumentException("Invalid EncryptionType");
+        }
+    }
+
+    private static Protos.ScryptParameters scryptParametersToProtobuf(KeyCrypter.ScryptParameters scryptParameters) {
+        return Protos.ScryptParameters.newBuilder()
+                .setSalt(ByteString.copyFrom(scryptParameters.salt()))
+                .setN(scryptParameters.n())
+                .setR(scryptParameters.r())
+                .setP(scryptParameters.p())
+                .build();
+    }
+
+    private static KeyCrypter.ScryptParameters scryptParametersFromProtobuf(Protos.ScryptParameters protobufParameters) {
+        return new KeyCrypter.ScryptParameters(
+                protobufParameters.getSalt().toByteArray(),
+                protobufParameters.getN(),
+                protobufParameters.getR(),
+                protobufParameters.getP());
     }
 
     private static void populateExtensions(Wallet wallet, Protos.Wallet.Builder walletBuilder) {
@@ -374,8 +396,8 @@ public class WalletProtobufSerializer {
             if (confidence.getConfidenceType() == ConfidenceType.DEAD) {
                 // Copy in the overriding transaction, if available.
                 // (A dead coinbase transaction has no overriding transaction).
-                if (confidence.getOverridingTransaction() != null) {
-                    Sha256Hash overridingHash = confidence.getOverridingTransaction().getTxId();
+                if (confidence.getOverridingTxId() != null) {
+                    Sha256Hash overridingHash = confidence.getOverridingTxId();
                     confidenceBuilder.setOverridingTransaction(hashToByteString(overridingHash));
                 }
             }
@@ -398,7 +420,7 @@ public class WalletProtobufSerializer {
                     .build();
             confidenceBuilder.addBroadcastBy(proto);
         }
-        confidence.lastBroadcastTime().ifPresent(
+        confidence.getLastBroadcastTime().ifPresent(
                 lastBroadcastTime -> confidenceBuilder.setLastBroadcastedAt(lastBroadcastTime.toEpochMilli())
         );
         txBuilder.setConfidence(confidenceBuilder);
@@ -471,13 +493,6 @@ public class WalletProtobufSerializer {
         return readWallet(network, extensions, walletProto, false);
     }
 
-    /** @deprecated use {@link #readWallet(Network, WalletExtension[], Protos.Wallet)} */
-    @Deprecated
-    public Wallet readWallet(NetworkParameters params, @Nullable WalletExtension[] extensions,
-                             Protos.Wallet walletProto) throws UnreadableWalletException {
-        return readWallet(params.network(), extensions, walletProto);
-    }
-
     /**
      * <p>Loads wallet data from the given protocol buffer and inserts it into the given Wallet object. This is primarily
      * useful when you wish to pre-register extension objects. Note that if loading fails the provided Wallet object
@@ -505,7 +520,7 @@ public class WalletProtobufSerializer {
         KeyChainGroup keyChainGroup;
         if (walletProto.hasEncryptionParameters()) {
             Protos.ScryptParameters encryptionParameters = walletProto.getEncryptionParameters();
-            final KeyCrypterScrypt keyCrypter = new KeyCrypterScrypt(encryptionParameters);
+            final KeyCrypterScrypt keyCrypter = new KeyCrypterScrypt(scryptParametersFromProtobuf(encryptionParameters));
             keyChainGroup = KeyChainGroup.fromProtobufEncrypted(network, walletProto.getKeyList(), keyCrypter, keyChainFactory);
         } else {
             keyChainGroup = KeyChainGroup.fromProtobufUnencrypted(network, walletProto.getKeyList(), keyChainFactory);
@@ -586,13 +601,6 @@ public class WalletProtobufSerializer {
         return wallet;
     }
 
-    /** @deprecated use {@link #readWallet(Network, WalletExtension[], Protos.Wallet, boolean)} */
-    @Deprecated
-    public Wallet readWallet(NetworkParameters params, @Nullable WalletExtension[] extensions,
-                             Protos.Wallet walletProto, boolean forceReset) throws UnreadableWalletException {
-        return readWallet(params.network(), extensions, walletProto, forceReset);
-    }
-
     private void loadExtensions(Wallet wallet, WalletExtension[] extensionsList, Protos.Wallet walletProto) throws UnreadableWalletException {
         final Map<String, WalletExtension> extensions = new HashMap<>();
         for (WalletExtension e : extensionsList)
@@ -664,23 +672,23 @@ public class WalletProtobufSerializer {
 
         for (Protos.TransactionInput inputProto : txProto.getTransactionInputList()) {
             byte[] scriptBytes = inputProto.getScriptBytes().toByteArray();
-            TransactionOutPoint outpoint = new TransactionOutPoint(
-                    inputProto.getTransactionOutPointIndex() & 0xFFFFFFFFL,
-                    byteStringToHash(inputProto.getTransactionOutPointHash())
+            TransactionOutPoint outpoint = TransactionOutPoint.of(
+                    byteStringToHash(inputProto.getTransactionOutPointHash()),
+                    inputProto.getTransactionOutPointIndex() & 0xFFFFFFFFL
             );
             Coin value = inputProto.hasValue() ? Coin.valueOf(inputProto.getValue()) : null;
-            TransactionInput input = new TransactionInput(tx, scriptBytes, outpoint, value);
-            if (inputProto.hasSequence())
-                input.setSequenceNumber(0xffffffffL & inputProto.getSequence());
+            long sequence = inputProto.hasSequence() ? 0xffffffffL & inputProto.getSequence() : TransactionInput.NO_SEQUENCE;
+            TransactionWitness witness = null;
             if (inputProto.hasWitness()) {
                 Protos.ScriptWitness witnessProto = inputProto.getWitness();
                 if (witnessProto.getDataCount() > 0) {
                     List<byte[]> pushes = new ArrayList<>(witnessProto.getDataCount());
                     for (int j = 0; j < witnessProto.getDataCount(); j++)
                         pushes.add(witnessProto.getData(j).toByteArray());
-                    input.setWitness(TransactionWitness.of(pushes));
+                    witness = TransactionWitness.of(pushes);
                 }
             }
+            TransactionInput input = new TransactionInput(tx, scriptBytes, outpoint, sequence, value, witness);
             tx.addInput(input);
         }
 
@@ -730,7 +738,7 @@ public class WalletProtobufSerializer {
         txMap.put(txProto.getHash(), tx);
     }
 
-    private WalletTransaction connectTransactionOutputs(final org.bitcoinj.wallet.Protos.Transaction txProto) throws UnreadableWalletException {
+    private WalletTransaction connectTransactionOutputs(final Protos.Transaction txProto) throws UnreadableWalletException {
         Transaction tx = txMap.get(txProto.getHash());
         final WalletTransaction.Pool pool;
         switch (txProto.getPool()) {
@@ -822,7 +830,7 @@ public class WalletProtobufSerializer {
                 log.warn("Have overridingTransaction that is not in wallet for tx {}", tx.getTxId());
                 return;
             }
-            confidence.setOverridingTransaction(overridingTransaction);
+            confidence.setOverridingTxId(overridingTransaction.getTxId());
         }
         for (Protos.PeerAddress proto : confidenceProto.getBroadcastByList()) {
             InetAddress ip;
@@ -861,8 +869,8 @@ public class WalletProtobufSerializer {
             final int field = WireFormat.getTagFieldNumber(tag);
             if (field != 1) // network_identifier
                 return false;
-            final String network = cis.readString();
-            return BitcoinNetworkParams.fromID(network) != null;
+            final String networkId = cis.readString();
+            return BitcoinNetwork.fromIdString(networkId).isPresent();
         } catch (IOException x) {
             return false;
         }

@@ -24,8 +24,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
 
-// TODO: Finish adding Context c'tors to all the different objects so we can start deprecating the versions that take NetworkParameters.
-// TODO: Add a working directory notion to Context and make various subsystems that want to use files default to that directory (eg. Orchid, block stores, wallet, etc).
+// TODO: Add a working directory notion to Context and make various subsystems that want to use files default to that directory (e.g. Orchid, block stores, wallet, etc).
 // TODO: Auto-register the block chain object here, and then use it in the (newly deprecated) TransactionConfidence.getDepthInBlocks() method: the new version should take an AbstractBlockChain specifically.
 //       Also use the block chain object reference from the context in PeerGroup and remove the other constructors, as it's easy to forget to wire things up.
 // TODO: Move Threading.USER_THREAD to here and leave behind just a source code stub. Allow different instantiations of the library to use different user threads.
@@ -56,19 +55,10 @@ public class Context {
 
     /**
      * Creates a new context object. For now, this will be done for you by the framework. Eventually you will be
-     * expected to do this yourself in the same manner as fetching a NetworkParameters object (at the start of your app).
+     * expected to do this yourself.
      */
     public Context() {
-        this(DEFAULT_EVENT_HORIZON, Transaction.DEFAULT_TX_FEE, true, false);
-    }
-
-    /**
-     * Note that NetworkParameters have been removed from this class. Thus, this constructor just swallows them.
-     * @deprecated Use {@link Context#Context()}
-     */
-    @Deprecated
-    public Context(NetworkParameters params) {
-        this();
+        this(DEFAULT_EVENT_HORIZON, Transaction.DEFAULT_TX_FEE_RATE, true, false);
     }
 
     /**
@@ -77,7 +67,7 @@ public class Context {
      * @param eventHorizon Number of blocks after which the library will delete data and be unable to always process reorgs. See {@link #getEventHorizon()}.
      * @param feePerKb The default fee per 1000 virtual bytes of transaction data to pay when completing transactions. For details, see {@link SendRequest#feePerKb}.
      * @param ensureMinRequiredFee Whether to ensure the minimum required fee by default when completing transactions. For details, see {@link SendRequest#ensureMinRequiredFee}.
-     * @param relaxProofOfWork If true, proof of work is not enforced. This is useful for unit-testing. See {@link Block#checkProofOfWork(boolean)}.
+     * @param relaxProofOfWork If true, proof of work is not enforced. This is useful for unit-testing.
      */
     public Context(int eventHorizon, Coin feePerKb, boolean ensureMinRequiredFee, boolean relaxProofOfWork) {
         log.info("Creating groestlcoinj {} context.", VersionMessage.BITCOINJ_VERSION);
@@ -87,15 +77,6 @@ public class Context {
         this.feePerKb = feePerKb;
         this.relaxProofOfWork = relaxProofOfWork;
         lastConstructed = this;
-    }
-
-    /**
-     * Note that NetworkParameters have been removed from this class. Thus, this constructor just swallows them.
-     * @deprecated Use {@link Context#Context(int, Coin, boolean, boolean)}
-     */
-    @Deprecated
-    public Context(NetworkParameters params, int eventHorizon, Coin feePerKb, boolean ensureMinRequiredFee) {
-        this(eventHorizon, feePerKb, ensureMinRequiredFee, false);
     }
 
     private static volatile Context lastConstructed;
@@ -139,7 +120,9 @@ public class Context {
     /**
      * Require that new threads use {@link #propagate(Context)} or {@link ContextPropagatingThreadFactory},
      * rather than using a heuristic for the desired context.
+     * @deprecated We plan to replace and deprecate {@link Context}. There is no reason to enable strict mode.
      */
+    @Deprecated
     public static void enableStrictMode() {
         isStrictMode = true;
     }
@@ -155,15 +138,6 @@ public class Context {
             return context;
         }
         return context;
-    }
-
-    /**
-     * Note that NetworkParameters have been removed from this class. Thus, this method just swallows them.
-     * @deprecated Use {@link Context#getOrCreate()}
-     */
-    @Deprecated
-    public static Context getOrCreate(NetworkParameters params) {
-        return getOrCreate();
     }
 
     /**

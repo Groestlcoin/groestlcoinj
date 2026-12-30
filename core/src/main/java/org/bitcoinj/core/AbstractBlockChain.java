@@ -17,7 +17,8 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.annotations.VisibleForTesting;
+import org.bitcoinj.base.BitcoinNetwork;
+import org.bitcoinj.base.Difficulty;
 import org.bitcoinj.base.Network;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.core.listeners.NewBestBlockListener;
@@ -27,7 +28,6 @@ import org.bitcoinj.script.ScriptException;
 import org.bitcoinj.store.BlockStore;
 import org.bitcoinj.store.BlockStoreException;
 import org.bitcoinj.store.SPVBlockStore;
-import org.bitcoinj.utils.ListenableCompletableFuture;
 import org.bitcoinj.utils.ListenerRegistration;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.utils.VersionTally;
@@ -35,14 +35,13 @@ import org.bitcoinj.wallet.Wallet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Date;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -52,9 +51,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 import static org.bitcoinj.base.internal.Preconditions.checkArgument;
 import static org.bitcoinj.base.internal.Preconditions.checkState;
@@ -129,6 +130,7 @@ public abstract class AbstractBlockChain {
 
     /** network parameters for this chain */
     protected final NetworkParameters params;
+    private final DifficultyTransitions difficultyTransitions;
     private final CopyOnWriteArrayList<ListenerRegistration<NewBestBlockListener>> newBestBlockListeners;
     private final CopyOnWriteArrayList<ListenerRegistration<ReorganizeListener>> reorganizeListeners;
     private final CopyOnWriteArrayList<ListenerRegistration<TransactionReceivedInBlockListener>> transactionReceivedListeners;
@@ -140,14 +142,14 @@ public abstract class AbstractBlockChain {
         final Map<Sha256Hash, Transaction> filteredTxn;
         OrphanBlock(Block block, @Nullable List<Sha256Hash> filteredTxHashes, @Nullable Map<Sha256Hash, Transaction> filteredTxn) {
             final boolean filtered = filteredTxHashes != null && filteredTxn != null;
-            checkArgument((block.getTransactions() == null && filtered)
-                                        || (block.getTransactions() != null && !filtered));
+            checkArgument((block.isHeaderOnly() && filtered)
+                                        || (!block.isHeaderOnly() && !filtered));
             this.block = block;
             this.filteredTxHashes = filteredTxHashes;
             this.filteredTxn = filteredTxn;
         }
     }
-    // Holds blocks that we have received but can't plug into the chain yet, eg because they were created whilst we
+    // Holds blocks that we have received but can't plug into the chain yet, e.g. because they were created whilst we
     // were downloading the block chain.
     private final LinkedHashMap<Sha256Hash, OrphanBlock> orphanBlocks = new LinkedHashMap<>();
 
@@ -181,13 +183,13 @@ public abstract class AbstractBlockChain {
      * @param blockStore where to store blocks
      * @throws BlockStoreException if a failure occurs while storing a block
      */
-    @VisibleForTesting
-    public AbstractBlockChain(NetworkParameters params, List<? extends Wallet> wallets,
+    AbstractBlockChain(NetworkParameters params, List<? extends Wallet> wallets,
                               BlockStore blockStore) throws BlockStoreException {
         this.blockStore = blockStore;
         chainHead = blockStore.getChainHead();
         log.info("chain head is at height {}:\n{}", chainHead.getHeight(), chainHead.getHeader());
         this.params = params;
+        this.difficultyTransitions = DifficultyTransitions.of(params);
 
         this.newBestBlockListeners = new CopyOnWriteArrayList<>();
         this.reorganizeListeners = new CopyOnWriteArrayList<>();
@@ -494,12 +496,12 @@ public abstract class AbstractBlockChain {
                 return false;
             }
 
-            BigInteger target = block.getDifficultyTargetAsInteger();
-            if (target.signum() <= 0 || target.compareTo(params.maxTarget) > 0)
-                throw new VerificationException("Difficulty target is out of range: " + target.toString());
+            Difficulty target = block.difficultyTarget();
+            if (target.compareTo(params.maxTarget) > 0)
+                throw new VerificationException("Difficulty target is out of range: " + target);
 
             // If we want to verify transactions (ie we are running with full blocks), verify that block has transactions
-            if (shouldVerifyTransactions() && block.getTransactions() == null)
+            if (shouldVerifyTransactions() && block.isHeaderOnly())
                 throw new VerificationException("Got a block header while running in full-block mode");
 
             // Check for already-seen block, but only for full pruned mode, where the DB is
@@ -518,7 +520,7 @@ public abstract class AbstractBlockChain {
             // article here for more details: https://bitcoinj.github.io/security-model
             try {
                 Block.verifyHeader(block);
-                storedPrev = getStoredBlockInCurrentScope(block.getPrevBlockHash());
+                storedPrev = getStoredBlockInCurrentScope(block.prevHash());
                 if (storedPrev != null) {
                     height = storedPrev.getHeight() + 1;
                 } else {
@@ -541,7 +543,7 @@ public abstract class AbstractBlockChain {
                 // have more blocks.
                 checkState(tryConnecting, () ->
                         "bug in tryConnectingOrphans");
-                log.warn("Block does not connect: {} prev {}", block.getHashAsString(), block.getPrevBlockHash());
+                log.warn("Block does not connect: {} prev {}", block.getHashAsString(), block.prevHash());
                 orphanBlocks.put(block.getHash(), new OrphanBlock(block, filteredTxHashList, filteredTxn));
                 if (tryConnecting)
                     tryConnectingOrphans();
@@ -549,7 +551,7 @@ public abstract class AbstractBlockChain {
             } else {
                 checkState(lock.isHeldByCurrentThread());
                 // It connects to somewhere on the chain. Not necessarily the top of the best known chain.
-                params.checkDifficultyTransitions(storedPrev, block, blockStore);
+                difficultyTransitions.checkDifficultyTransitions(storedPrev, block, blockStore);
                 connectBlock(block, storedPrev, shouldVerifyTransactions(), filteredTxHashList, filteredTxn);
                 if (tryConnecting)
                     tryConnectingOrphans();
@@ -578,7 +580,7 @@ public abstract class AbstractBlockChain {
     }
 
     // expensiveChecks enables checks that require looking at blocks further back in the chain
-    // than the previous one when connecting (eg median timestamp check)
+    // than the previous one when connecting (e.g. median timestamp check)
     // It could be exposed, but for now we just set it to shouldVerifyTransactions()
     private void connectBlock(final Block block, StoredBlock storedPrev, boolean expensiveChecks,
                               @Nullable final List<Sha256Hash> filteredTxHashList,
@@ -589,9 +591,12 @@ public abstract class AbstractBlockChain {
         if (!params.passesCheckpoint(storedPrev.getHeight() + 1, block.getHash()))
             throw new VerificationException("Block failed checkpoint lockin at " + (storedPrev.getHeight() + 1));
         if (shouldVerifyTransactions()) {
-            for (Transaction tx : block.getTransactions())
-                if (!tx.isFinal(storedPrev.getHeight() + 1, block.getTimeSeconds()))
-                   throw new VerificationException("Block contains non-final transaction");
+            Predicate<Transaction> isNonFinal = tx -> !tx.isFinal(storedPrev.getHeight() + 1, block.time());
+            boolean containsNonFinal = block
+                    .findTransactions(isNonFinal)
+                    .findAny()
+                    .isPresent();
+            if (containsNonFinal) throw new VerificationException("Block contains non-final transaction");
         }
         
         StoredBlock head = getChainHead();
@@ -601,19 +606,19 @@ public abstract class AbstractBlockChain {
                         block.getHashAsString(), filteredTxHashList.size(), filteredTxn.size());
                 for (Sha256Hash hash : filteredTxHashList) log.debug("  matched tx {}", hash);
             }
-            if (expensiveChecks && block.getTimeSeconds() <= getMedianTimestampOfRecentBlocks(head, blockStore))
+            if (expensiveChecks && !block.time().isAfter(getMedianTimestampOfRecentBlocks(head, blockStore)))
                 throw new VerificationException("Block's timestamp is too early");
 
             // BIP 66 & 65: Enforce block version 3/4 once they are a supermajority of blocks
             // NOTE: This requires 1,000 blocks since the last checkpoint (on main
             // net, less on test) in order to be applied. It is also limited to
             // stopping addition of new v2/3 blocks to the tip of the chain.
-            if (block.getVersion() == Block.BLOCK_VERSION_BIP34
-                || block.getVersion() == Block.BLOCK_VERSION_BIP66) {
-                final Integer count = versionTally.getCountAtOrAbove(block.getVersion() + 1);
+            if (block.version() == Block.BLOCK_VERSION_BIP34
+                || block.version() == Block.BLOCK_VERSION_BIP66) {
+                final Integer count = versionTally.getCountAtOrAbove(block.version() + 1);
                 if (count != null
                     && count >= params.getMajorityRejectBlockOutdated()) {
-                    throw new VerificationException.BlockVersionOutOfDate(block.getVersion());
+                    throw new VerificationException.BlockVersionOutOfDate(block.version());
                 }
             }
 
@@ -622,8 +627,8 @@ public abstract class AbstractBlockChain {
             if (shouldVerifyTransactions())
                 txOutChanges = connectTransactions(storedPrev.getHeight() + 1, block);
             StoredBlock newStoredBlock = addToBlockStore(storedPrev,
-                    block.getTransactions() == null ? block : block.cloneAsHeader(), txOutChanges);
-            versionTally.add(block.getVersion());
+                    block.isHeaderOnly() ? block : block.asHeader(), txOutChanges);
+            versionTally.add(block.version());
             setChainHead(newStoredBlock);
             if (log.isDebugEnabled())
                 log.debug("Chain is now {} blocks high, running listeners", newStoredBlock.getHeight());
@@ -665,7 +670,7 @@ public abstract class AbstractBlockChain {
             // We may not have any transactions if we received only a header, which can happen during fast catchup.
             // If we do, send them to the wallet but state that they are on a side chain so it knows not to try and
             // spend them until they become activated.
-            if (block.getTransactions() != null || filtered) {
+            if (!block.isHeaderOnly() || filtered) {
                 informListenersForNewBlock(block, NewBlockType.SIDE_CHAIN, filteredTxHashList, filteredTxn, newBlock);
             }
             
@@ -739,13 +744,13 @@ public abstract class AbstractBlockChain {
                                                          StoredBlock newStoredBlock, boolean first,
                                                          TransactionReceivedInBlockListener listener,
                                                          Set<Sha256Hash> falsePositives) throws VerificationException {
-        if (block.getTransactions() != null) {
+        if (!block.isHeaderOnly()) {
             // If this is not the first wallet, ask for the transactions to be duplicated before being given
             // to the wallet when relevant. This ensures that if we have two connected wallets and a tx that
             // is relevant to both of them, they don't end up accidentally sharing the same object (which can
             // result in temporary in-memory corruption during re-orgs). See bug 257. We only duplicate in
             // the case of multiple wallets to avoid an unnecessary efficiency hit in the common case.
-            sendTransactionsToListener(newStoredBlock, newBlockType, listener, 0, block.getTransactions(),
+            sendTransactionsToListener(newStoredBlock, newBlockType, listener, 0, block.transactions(),
                     !first, falsePositives);
         } else if (filteredTxHashList != null) {
             Objects.requireNonNull(filteredTxn);
@@ -771,13 +776,13 @@ public abstract class AbstractBlockChain {
     /**
      * Gets the median timestamp of the last 11 blocks
      */
-    private static long getMedianTimestampOfRecentBlocks(StoredBlock storedBlock,
+    private static Instant getMedianTimestampOfRecentBlocks(StoredBlock storedBlock,
                                                          BlockStore store) throws BlockStoreException {
-        long[] timestamps = new long[11];
+        Instant[] timestamps = new Instant[11];
         int unused = 9;
-        timestamps[10] = storedBlock.getHeader().getTimeSeconds();
+        timestamps[10] = storedBlock.getHeader().time();
         while (unused >= 0 && (storedBlock = storedBlock.getPrev(store)) != null)
-            timestamps[unused--] = storedBlock.getHeader().getTimeSeconds();
+            timestamps[unused--] = storedBlock.getHeader().time();
         
         Arrays.sort(timestamps, unused+1, 11);
         return timestamps[unused + (11-unused)/2];
@@ -833,14 +838,14 @@ public abstract class AbstractBlockChain {
             for (Iterator<StoredBlock> it = newBlocks.descendingIterator(); it.hasNext();) {
                 cursor = it.next();
                 Block cursorBlock = cursor.getHeader();
-                if (expensiveChecks && cursorBlock.getTimeSeconds() <= getMedianTimestampOfRecentBlocks(cursor.getPrev(blockStore), blockStore))
+                if (expensiveChecks && !cursorBlock.time().isAfter(getMedianTimestampOfRecentBlocks(cursor.getPrev(blockStore), blockStore)))
                     throw new VerificationException("Block's timestamp is too early during reorg");
                 TransactionOutputChanges txOutChanges;
                 if (cursor != newChainHead || block == null)
                     txOutChanges = connectTransactions(cursor);
                 else
                     txOutChanges = connectTransactions(newChainHead.getHeight(), block);
-                storedNewHead = addToBlockStore(storedNewHead, cursorBlock.cloneAsHeader(), txOutChanges);
+                storedNewHead = addToBlockStore(storedNewHead, cursorBlock.asHeader(), txOutChanges);
             }
         } else {
             // (Finally) write block to block store
@@ -979,7 +984,7 @@ public abstract class AbstractBlockChain {
             while (iter.hasNext()) {
                 OrphanBlock orphanBlock = iter.next();
                 // Look up the blocks previous.
-                StoredBlock prev = getStoredBlockInCurrentScope(orphanBlock.block.getPrevBlockHash());
+                StoredBlock prev = getStoredBlockInCurrentScope(orphanBlock.block.prevHash());
                 if (prev == null) {
                     // This is still an unconnected/orphan block.
                     if (log.isDebugEnabled())
@@ -1027,7 +1032,7 @@ public abstract class AbstractBlockChain {
             if (cursor == null)
                 return null;
             OrphanBlock tmp;
-            while ((tmp = orphanBlocks.get(cursor.block.getPrevBlockHash())) != null) {
+            while ((tmp = orphanBlocks.get(cursor.block.prevHash())) != null) {
                 cursor = tmp;
             }
             return cursor.block;
@@ -1066,20 +1071,14 @@ public abstract class AbstractBlockChain {
         }
     }
 
-    /** @deprecated use {@link #estimateBlockTimeInstant(int)} */
-    @Deprecated
-    public Date estimateBlockTime(int height) {
-        return Date.from(estimateBlockTimeInstant(height));
-    }
-
     /**
      * Returns a future that completes when the block chain has reached the given height. Yields the
      * {@link StoredBlock} of the block that reaches that height first. The future completes on a peer thread.
      * @param height desired height
      * @return future that will complete when height is reached
      */
-    public ListenableCompletableFuture<StoredBlock> getHeightFuture(final int height) {
-        final ListenableCompletableFuture<StoredBlock> result = new ListenableCompletableFuture<>();
+    public CompletableFuture<StoredBlock> getHeightFuture(final int height) {
+        final CompletableFuture<StoredBlock> result = new CompletableFuture<>();
         addNewBestBlockListener(Threading.SAME_THREAD, new NewBestBlockListener() {
             @Override
             public void notifyNewBestBlock(StoredBlock block) throws VerificationException {

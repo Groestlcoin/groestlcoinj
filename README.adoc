@@ -8,11 +8,13 @@ The groestlcoinj library is a Java implementation of the Groestlcoin protocol, w
 
 ### Technologies
 
-* Java 8+ (needs Java 8 API or Android 6.0 API, compiles to Java 8 bytecode) and Gradle 4.4+ for the `core` module
-* Java 8+ and Gradle 4.4+ for `tools` and `examples`
-* Java 11+ and Gradle 4.10+ for the JavaFX-based `wallettemplate`
-* [Gradle](https://gradle.org/) - for building the project
-* [Google Protocol Buffers](https://github.com/google/protobuf) - for use with serialization and hardware communications
+* Java 8+ (needs Java 8 API or Android 8.0 API, compiles to Java 8 bytecode) for `base` and `core` module
+* Java 17+ for `tools`, `wallettool`, `examples`
+* Java 25+ for the JavaFX-based `wallettemplate`
+* https://gradle.org/[Gradle]
+** Gradle 9.1+ for building the whole project or
+** Debian Gradle 4.4 for just the `base`, `core`, `tools`, `wallettool` and `examples` modules (see "reference build" below)
+* https://github.com/google/protobuf[Google Protocol Buffers] - for use with serialization and hardware communications
 
 ### Getting started
 
@@ -20,13 +22,13 @@ To get started, it is best to have the latest JDK and Gradle installed. The HEAD
 
 #### Building from the command line
 
-Official builds are currently using with JDK 8, even though the `core` module is compatible with JDK 7 and later.
+Official builds are currently using JDK 17. Our GitHub Actions build and test with JDK 17, 21 and 25.
 
-To perform a full build (*including* JavaDocs and unit/integration *tests*) use JDK 8+
+To perform a full build (*including* JavaDocs and unit/integration *tests*) use JDK 17+
 ```
 gradle clean build
 ```
-If you are running JDK 11 or later and Gradle 4.10 or later, the build will automatically include the JavaFX-based `wallettemplate` module. The outputs are under the `build` directory.
+The outputs are under the `build` directory.
 
 To perform a full build *without* unit/integration *tests* use:
 ```
@@ -71,6 +73,54 @@ To dump the state of the wallet in `~/groestlcoinj/groestlcoinj-test.wallet` wit
 
 Note: These instructions are for macOS/Linux, for Windows use the `tools/build/install/wallet-tool/bin/wallet-tool.bat` batch file with the equivalent Windows command-line commands and options.
 
+### Building and Running the Wallet Template
+
+The *groestlcoinj* `wallettemplate` subproject includes a template JavaFX wallet application (`bitcoinj-wallettemplate`) that can be used as a starting point for building a JavaFX-based *groestlcoinj* wallet application.
+
+To build an executable shell script that runs the wallettemplate, use:
+```
+gradle bitcoinj-wallettemplate:installDist
+```
+
+You can now run `bitcoinj-wallettemplate` to launch the application:
+```
+./wallettemplate/build/install/bitcoinj-wallettemplate/bin/bitcoinj-wallettemplate
+```
+
+ NOTE: On Windows, use `bitcoinj-wallettemplate.bat`.
+
+You can also use `jlink` to build and run the application with a bundled JVM runtime:
+```
+gradle bitcoinj-wallettemplate:jlink
+./wallettemplate/build/image/bin/bitcoinj-wallettemplate
+```
+
+### Building the reference build
+
+Our reference build (which is also used for our releases) is running within a container to provide good reproducibility.
+Buildah 1.39+, Podman 5.4+ and Docker (with BuildKit) are supported. We tested various combinations of host OSes
+(Debian, Ubuntu, macOS, Windows+WSL) and architectures (amd64, arm64). For usage instructions see `build.Containerfile`.
+
+This uses Debian Gradle with the `settings-debian.gradle` settings. If you happen to use Debian and have Gradle
+installed from the Debian repository, you can invoke these settings directly:
+
+```
+gradle --settings-file settings-debian.gradle clean build
+```
+
 ### Example applications
 
 These are found in the `examples` module.
+
+### Where next?
+
+Now you are ready to https://github.com/Groestlcoin/groestlcoinj[follow the tutorial].
+
+### Testing a SNAPSHOT build
+
+Building apps with official releases of *groestlcoinj* is covered in the https://github.com/Groestlcoin/groestlcoinj[tutorial].
+
+If you want to develop or test your app with a https://jitpack.io[Jitpack]-powered build of the latest `master` or `release-0.17` branch of *groestlcoinj* follow the dynamically-generated instructions for that branch by following the correct link.
+
+* https://jitpack.io/#Groestlcoin/groestlcoinj/master-SNAPSHOT[master] branch
+* https://jitpack.io/#Groestlcoin/groestlcoinj/0.17-SNAPSHOT[release-0.17] branch

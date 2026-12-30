@@ -22,10 +22,8 @@ import org.bitcoinj.base.Network;
 import org.bitcoinj.base.exceptions.AddressFormatException;
 import org.bitcoinj.base.Coin;
 import org.bitcoinj.base.Address;
-import org.bitcoinj.core.NetworkParameters;
 
-import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.io.UnsupportedEncodingException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -51,8 +49,8 @@ import java.util.Objects;
  * <p>The following input forms are accepted:</p>
  *
  * <ul>
- * <li>{@code bitcoin:<address>}</li>
- * <li>{@code bitcoin:<address>?<name1>=<value1>&<name2>=<value2>} with multiple
+ * <li>{@code groestlcoin:<address>}</li>
+ * <li>{@code groestlcoin:<address>?<name1>=<value1>&<name2>=<value2>} with multiple
  * additional name/value pairs</li>
  * </ul>
  *
@@ -83,7 +81,6 @@ public class BitcoinURI {
     public static final String FIELD_LABEL = "label";
     public static final String FIELD_AMOUNT = "amount";
     public static final String FIELD_ADDRESS = "address";
-    public static final String FIELD_PAYMENT_REQUEST_URL = "r";
 
     /**
      * URI Scheme for Bitcoin network.
@@ -118,23 +115,8 @@ public class BitcoinURI {
      * @param network The network the URI is from
      * @throws BitcoinURIParseException If the input fails Bitcoin URI syntax and semantic checks.
      */
-    public static BitcoinURI of(String uri, @Nonnull Network network) throws BitcoinURIParseException {
+    public static BitcoinURI of(String uri, Network network) throws BitcoinURIParseException {
         return new BitcoinURI(uri, Objects.requireNonNull(network));
-    }
-
-    /**
-     * Constructs a new object by trying to parse the input as a valid Bitcoin URI.
-     *
-     * @param params The network parameters that determine which network the URI is from, or null if you don't have
-     *               any expectation about what network the URI is for and wish to check yourself.
-     * @param input The raw URI data to be parsed (see class comments for accepted formats)
-     *
-     * @throws BitcoinURIParseException If the input fails Bitcoin URI syntax and semantic checks.
-     * @deprecated Use {@link BitcoinURI#of(String, Network)} or {@link BitcoinURI#of(String)}
-     */
-    @Deprecated
-    public BitcoinURI(@Nullable NetworkParameters params, String input) throws BitcoinURIParseException {
-        this(input, params != null ? params.network() : null);
     }
 
     private BitcoinURI(String input, @Nullable Network network) throws BitcoinURIParseException {
@@ -152,13 +134,13 @@ public class BitcoinURI {
             throw new BitcoinURIParseException("Bad URI syntax", e);
         }
 
-        // URI is formed as  bitcoin:<address>?<query parameters>
-        // blockchain.info generates URIs of non-BIP compliant form bitcoin://address?....
+        // URI is formed as  groestlcoin:<address>?<query parameters>
+        // blockchain.info generates URIs of non-BIP compliant form groestlcoin://address?....
         // We support both until Ben fixes his code.
 
         // Remove the bitcoin scheme.
         // (Note: getSchemeSpecificPart() is not used as it unescapes the label and parse then fails.
-        // For instance with : bitcoin:129mVqKUmJ9uwPxKJBnNdABbuaaNfho4Ha?amount=0.06&label=Tom%20%26%20Jerry
+        // For instance with : groestlcoin:129mVqKUmJ9uwPxKJBnNdABbuaaNfho4Ha?amount=0.06&label=Tom%20%26%20Jerry
         // the & (%26) in Tom and Jerry gets interpreted as a separator and the label then gets parsed
         // as 'Tom ' instead of 'Tom & Jerry')
         String blockchainInfoScheme = scheme + "://";
@@ -204,8 +186,8 @@ public class BitcoinURI {
             }
         }
 
-        if (addressToken.isEmpty() && getPaymentRequestUrl() == null) {
-            throw new BitcoinURIParseException("No address and no r= parameter found");
+        if (addressToken.isEmpty()) {
+            throw new BitcoinURIParseException("No address found");
         }
     }
 
@@ -286,6 +268,7 @@ public class BitcoinURI {
      * @return The amount name encoded using a pure integer value based at
      *         10,000,000 units is 1 BTC. May be null if no amount is specified
      */
+    @Nullable
     public Coin getAmount() {
         return (Coin) parameterMap.get(FIELD_AMOUNT);
     }
@@ -293,6 +276,7 @@ public class BitcoinURI {
     /**
      * @return The label from the URI.
      */
+    @Nullable
     public String getLabel() {
         return (String) parameterMap.get(FIELD_LABEL);
     }
@@ -300,40 +284,16 @@ public class BitcoinURI {
     /**
      * @return The message from the URI.
      */
+    @Nullable
     public String getMessage() {
         return (String) parameterMap.get(FIELD_MESSAGE);
-    }
-
-    /**
-     * @return The URL where a payment request (as specified in BIP 70) may
-     *         be fetched.
-     */
-    public final String getPaymentRequestUrl() {
-        return (String) parameterMap.get(FIELD_PAYMENT_REQUEST_URL);
-    }
-
-    /**
-     * Returns the URLs where a payment request (as specified in BIP 70) may be fetched. The first URL is the main URL,
-     * all subsequent URLs are fallbacks.
-     */
-    public List<String> getPaymentRequestUrls() {
-        ArrayList<String> urls = new ArrayList<>();
-        while (true) {
-            int i = urls.size();
-            String paramName = FIELD_PAYMENT_REQUEST_URL + (i > 0 ? Integer.toString(i) : "");
-            String url = (String) parameterMap.get(paramName);
-            if (url == null)
-                break;
-            urls.add(url);
-        }
-        Collections.reverse(urls);
-        return urls;
     }
 
     /**
      * @param name The name of the parameter
      * @return The parameter value, or null if not present
      */
+    @Nullable
     public Object getParameterByName(String name) {
         return parameterMap.get(name);
     }
@@ -363,28 +323,9 @@ public class BitcoinURI {
      * @param message A message
      * @return A String containing the Bitcoin URI
      */
-    public static String convertToBitcoinURI(Address address, Coin amount,
-                                             String label, String message) {
-        return convertToBitcoinURI(address.network(), address.toString(), amount, label, message);
-    }
-
-    /**
-     * Simple Bitcoin URI builder using known good fields.
-     *
-     * @param params The network parameters that determine which network the URI
-     * is for.
-     * @param address The Bitcoin address
-     * @param amount The amount
-     * @param label A label
-     * @param message A message
-     * @return A String containing the Bitcoin URI
-     * @deprecated Use {@link #convertToBitcoinURI(Network, String, Coin, String, String)}
-     */
-    @Deprecated
-    public static String convertToBitcoinURI(NetworkParameters params,
-                                             String address, @Nullable Coin amount,
+    public static String convertToBitcoinURI(Address address, @Nullable Coin amount,
                                              @Nullable String label, @Nullable String message) {
-        return convertToBitcoinURI(params.network(), address, amount, label, message);
+        return convertToBitcoinURI(address.network(), address.toString(), amount, label, message);
     }
 
     /**

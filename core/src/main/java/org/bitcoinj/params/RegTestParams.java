@@ -18,9 +18,10 @@
 package org.bitcoinj.params;
 
 import org.bitcoinj.base.BitcoinNetwork;
-import org.bitcoinj.base.internal.ByteUtils;
+import org.bitcoinj.base.Difficulty;
 import org.bitcoinj.core.Block;
 import org.bitcoinj.base.Sha256Hash;
+import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
 
@@ -30,7 +31,7 @@ import static org.bitcoinj.base.internal.Preconditions.checkState;
  * Network parameters for the regression test mode of bitcoind in which all blocks are trivially solvable.
  */
 public class RegTestParams extends BitcoinNetworkParams {
-    private static final long GENESIS_TIME = 1440000002L;
+    private static final Instant GENESIS_TIME = Instant.ofEpochSecond(1440000002L);
     private static final long GENESIS_NONCE = 6556309;
     private static final Sha256Hash GENESIS_HASH = Sha256Hash.wrap("000000ffbb50fc9898cdd36ec163e6ba23230164c0052a28876255b7dcf2cd36");
 
@@ -38,7 +39,7 @@ public class RegTestParams extends BitcoinNetworkParams {
         super(BitcoinNetwork.REGTEST);
 
         targetTimespan = TARGET_TIMESPAN;
-        maxTarget = ByteUtils.decodeCompactBits(Block.EASIEST_DIFFICULTY_TARGET);
+        maxTarget = Difficulty.EASIEST_DIFFICULTY_TARGET;
         // Difficulty adjustments are disabled for regtest.
         // By setting the block interval for difficulty adjustments to Integer.MAX_VALUE we make sure difficulty never
         // changes.
@@ -48,9 +49,6 @@ public class RegTestParams extends BitcoinNetworkParams {
         port = 18888;
         packetMagic = 0xfabfb5da;
         dumpedPrivateKeyHeader = 239;
-        addressHeader = 111;
-        p2shHeader = 196;
-        segwitAddressHrp = "grsrt";
         spendableCoinbaseDepth = 100;
         bip32HeaderP2PKHpub = 0x043587cf; // The 4 byte header that serializes in base58 to "tpub".
         bip32HeaderP2PKHpriv = 0x04358394; // The 4 byte header that serializes in base58 to "tprv"
@@ -70,7 +68,7 @@ public class RegTestParams extends BitcoinNetworkParams {
         return true;
     }
 
-    private static RegTestParams instance;
+    @Nullable private static RegTestParams instance;
     public static synchronized RegTestParams get() {
         if (instance == null) {
             instance = new RegTestParams();
@@ -82,11 +80,9 @@ public class RegTestParams extends BitcoinNetworkParams {
     public Block getGenesisBlock() {
         synchronized (GENESIS_HASH) {
             if (genesisBlock == null) {
-                genesisBlock = Block.createGenesis();
-                genesisBlock.setDifficultyTarget(Block.STANDARD_MAX_DIFFICULTY_TARGET_TESTNET);
+                genesisBlock = Block.createGenesis(GENESIS_TIME,
+                        Difficulty.STANDARD_MAX_DIFFICULTY_TARGET_TESTNET, GENESIS_NONCE);
                 genesisBlock.setVersion(3);
-                genesisBlock.setTime(Instant.ofEpochSecond(GENESIS_TIME));
-                genesisBlock.setNonce(GENESIS_NONCE);
                 checkState(genesisBlock.getHash().equals(GENESIS_HASH), () ->
                         "invalid genesis hash");
             }

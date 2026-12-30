@@ -25,8 +25,8 @@ import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.core.Block;
 import org.bitcoinj.base.Coin;
+import org.bitcoinj.core.TestBlocks;
 import org.bitcoinj.crypto.ECKey;
-import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.ProtocolException;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.core.StoredBlock;
@@ -41,7 +41,7 @@ import org.bitcoinj.script.ScriptBuilder;
 import org.bitcoinj.store.BlockStore;
 import org.bitcoinj.store.BlockStoreException;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -62,15 +62,6 @@ public class FakeTxBuilder {
     /** Create a fake transaction, without change. */
     public static Transaction createFakeTx(Network network) {
         return createFakeTxWithoutChangeAddress(Coin.COIN, randomAddress(network));
-    }
-
-    /**
-     * Create a fake transaction, without change.
-     * @deprecated use {@link FakeTxBuilder#createFakeTx(Network)}
-     */
-    @Deprecated
-    public static Transaction createFakeTx(final NetworkParameters params) {
-        return createFakeTxWithoutChangeAddress(Coin.COIN, randomAddress(params.network()));
     }
 
     /** Create a fake transaction, without change. */
@@ -107,7 +98,9 @@ public class FakeTxBuilder {
         TransactionOutput prevOut = new TransactionOutput(prevTx, value, to);
         prevTx.addOutput(prevOut);
         // Connect it.
-        t.addInput(prevOut).setScriptSig(ScriptBuilder.createInputScript(TransactionSignature.dummy()));
+        TransactionInput in = t.addInput(prevOut);
+        in = in.withScriptSig(ScriptBuilder.createInputScript(TransactionSignature.dummy()));
+        t.replaceInput(t.getInputs().size() - 1, in);
         // Fake signature.
         // Serialize/deserialize to ensure internal state is stripped, as if it had been read from the wire.
         return roundTripTransaction(t);
@@ -136,14 +129,18 @@ public class FakeTxBuilder {
         TransactionOutput prevOut1 = new TransactionOutput(prevTx1, Coin.valueOf(split), to);
         prevTx1.addOutput(prevOut1);
         // Connect it.
-        t.addInput(prevOut1).setScriptSig(ScriptBuilder.createInputScript(TransactionSignature.dummy()));
+        TransactionInput in1 = t.addInput(prevOut1);
+        in1 = in1.withScriptSig(ScriptBuilder.createInputScript(TransactionSignature.dummy()));
+        t.replaceInput(t.getInputs().size() - 1, in1);
         // Fake signature.
 
         // Do it again
         Transaction prevTx2 = new Transaction();
         TransactionOutput prevOut2 = new TransactionOutput(prevTx2, Coin.valueOf(value.getValue() - split), to);
         prevTx2.addOutput(prevOut2);
-        t.addInput(prevOut2).setScriptSig(ScriptBuilder.createInputScript(TransactionSignature.dummy()));
+        TransactionInput in2 = t.addInput(prevOut2);
+        in2 = in2.withScriptSig(ScriptBuilder.createInputScript(TransactionSignature.dummy()));
+        t.replaceInput(t.getInputs().size() - 1, in2);
 
         // Serialize/deserialize to ensure internal state is stripped, as if it had been read from the wire.
         return roundTripTransaction(t);
@@ -160,22 +157,12 @@ public class FakeTxBuilder {
     /**
      * Create a fake TX of sufficient realism to exercise the unit tests. Two outputs, one to us, one to somewhere
      * else to simulate change. There is one random input.
-     * @deprecated use {@link #createFakeTx(Network, Coin, Address)}
-     */
-    @Deprecated
-    public static Transaction createFakeTx(NetworkParameters params, Coin value, Address to) {
-        return createFakeTx(params.network(), value, to);
-    }
-
-    /**
-     * Create a fake TX of sufficient realism to exercise the unit tests. Two outputs, one to us, one to somewhere
-     * else to simulate change. There is one random input.
      */
     public static Transaction createFakeTx(Coin value, ECKey to) {
         Transaction t = new Transaction();
         TransactionOutput outputToMe = new TransactionOutput(t, value, to);
         t.addOutput(outputToMe);
-        TransactionOutput change = new TransactionOutput(t, valueOf(1, 11), new ECKey());
+        TransactionOutput change = new TransactionOutput(t, valueOf(1, 11), ECKey.random());
         t.addOutput(change);
         // Make a previous tx simply to send us sufficient coins. This prev tx is not really valid but it doesn't
         // matter for our purposes.
@@ -226,7 +213,7 @@ public class FakeTxBuilder {
     }
 
     public static class DoubleSpends {
-        public Transaction t1, t2, prevTx;
+        public @Nullable Transaction t1, t2, prevTx;
     }
 
     /**
@@ -262,38 +249,33 @@ public class FakeTxBuilder {
     }
 
     public static class BlockPair {
-        public StoredBlock storedBlock;
-        public Block block;
+        public final Block block;
+        public final StoredBlock storedBlock;
+
+        public BlockPair(Block block, StoredBlock storedBlock) {
+            this.storedBlock = storedBlock;
+            this.block = block;
+        }
     }
 
-    /** Emulates receiving a valid block that builds on top of the chain. */
+    /** Creates an unsolved, but otherwise valid block that builds on top of the chain. */
     public static BlockPair createFakeBlock(BlockStore blockStore, long version,
                                             Instant time, Transaction... transactions) {
         return createFakeBlock(blockStore, version, time, 0, transactions);
     }
 
-    /** @deprecated use {@link #createFakeBlock(BlockStore, long, Instant, Transaction...)} */
-    @Deprecated
-    public static BlockPair createFakeBlock(BlockStore blockStore, long version,
-                                            long timeSecs, Transaction... transactions) {
-        return createFakeBlock(blockStore, version, Instant.ofEpochSecond(timeSecs), transactions);
-    }
-
-    /** Emulates receiving a valid block */
+    /** Creates an unsolved, but otherwise valid block that builds on top of the chain. */
     public static BlockPair createFakeBlock(BlockStore blockStore, StoredBlock previousStoredBlock, long version,
                                             Instant time, int height, Transaction... transactions) {
         try {
             Block previousBlock = previousStoredBlock.getHeader();
-            Block b = previousBlock.createNextBlock(null, version, time, height);
+            Block b = TestBlocks.createNextBlock(previousBlock,null, version, time, height);
             // Coinbase tx was already added.
             for (Transaction tx : transactions) {
-                tx.getConfidence().setSource(TransactionConfidence.Source.NETWORK);
+                tx.getConfidence().maybeSetSourceToNetwork();
                 b.addTransaction(tx);
             }
-            b.solve();
-            BlockPair pair = new BlockPair();
-            pair.block = b;
-            pair.storedBlock = previousStoredBlock.build(b);
+            BlockPair pair = new BlockPair(b, previousStoredBlock.build(b));
             blockStore.put(pair.storedBlock);
             blockStore.setChainHead(pair.storedBlock);
             return pair;
@@ -302,19 +284,12 @@ public class FakeTxBuilder {
         }
     }
 
-    /** @deprecated use {@link #createFakeBlock(BlockStore, StoredBlock, long, Instant, int, Transaction...)} */
-    @Deprecated
-    public static BlockPair createFakeBlock(BlockStore blockStore, StoredBlock previousStoredBlock, long version,
-                                            long timeSecs, int height, Transaction... transactions) {
-        return createFakeBlock(blockStore, previousStoredBlock, version, Instant.ofEpochSecond(timeSecs), height,
-                transactions);
-    }
-
+    /** Creates an unsolved, but otherwise valid block that builds on top of the chain. */
     public static BlockPair createFakeBlock(BlockStore blockStore, StoredBlock previousStoredBlock, int height, Transaction... transactions) {
         return createFakeBlock(blockStore, previousStoredBlock, Block.BLOCK_VERSION_BIP66, TimeUtils.currentTime(), height, transactions);
     }
 
-    /** Emulates receiving a valid block that builds on top of the chain. */
+    /** Creates an unsolved, but otherwise valid block that builds on top of the chain. */
     public static BlockPair createFakeBlock(BlockStore blockStore, long version, Instant time, int height, Transaction... transactions) {
         try {
             return createFakeBlock(blockStore, blockStore.getChainHead(), version, time, height, transactions);
@@ -323,40 +298,34 @@ public class FakeTxBuilder {
         }
     }
 
-    /** @deprecated use {@link #createFakeBlock(BlockStore, long, Instant, int, Transaction...)} */
-    @Deprecated
-    public static BlockPair createFakeBlock(BlockStore blockStore, long version, long timeSecs, int height, Transaction... transactions) {
-        return createFakeBlock(blockStore, version, Instant.ofEpochSecond(timeSecs), height, transactions);
-    }
-
-    /** Emulates receiving a valid block that builds on top of the chain. */
+    /** Creates an unsolved, but otherwise valid block that builds on top of the chain. */
     public static BlockPair createFakeBlock(BlockStore blockStore, int height,
                                             Transaction... transactions) {
         return createFakeBlock(blockStore, Block.BLOCK_VERSION_GENESIS, TimeUtils.currentTime(), height, transactions);
     }
 
-    /** Emulates receiving a valid block that builds on top of the chain. */
+    /** Creates an unsolved, but otherwise valid block that builds on top of the chain. */
     public static BlockPair createFakeBlock(BlockStore blockStore, Transaction... transactions) {
         return createFakeBlock(blockStore, Block.BLOCK_VERSION_GENESIS, TimeUtils.currentTime(), 0, transactions);
     }
 
-    public static Block makeSolvedTestBlock(BlockStore blockStore, Address coinsTo) throws BlockStoreException {
-        Block b = blockStore.getChainHead().getHeader().createNextBlock(coinsTo);
-        b.solve();
-        return b;
+    /** Creates an unsolved, but otherwise valid block that builds on top of the chain. */
+    public static Block makeTestBlock(BlockStore blockStore, Address coinsTo) throws BlockStoreException {
+        return TestBlocks.createNextBlock(blockStore.getChainHead().getHeader(), coinsTo);
     }
 
-    public static Block makeSolvedTestBlock(Block prev, Transaction... transactions) throws BlockStoreException {
-        return makeSolvedTestBlock(prev, null, transactions);
+    /** Creates an unsolved, but otherwise valid block that builds on top of the chain. */
+    public static Block makeTestBlock(Block prev, Transaction... transactions) throws BlockStoreException {
+        return makeTestBlock(prev, null, transactions);
     }
 
-    public static Block makeSolvedTestBlock(Block prev, @Nullable Address to, Transaction... transactions) throws BlockStoreException {
-        Block b = prev.createNextBlock(to);
+    /** Creates an unsolved, but otherwise valid block that builds on top of the chain. */
+    public static Block makeTestBlock(Block prev, @Nullable Address to, Transaction... transactions) throws BlockStoreException {
+        Block b = TestBlocks.createNextBlock(prev, to);
         // Coinbase tx already exists.
         for (Transaction tx : transactions) {
             b.addTransaction(tx);
         }
-        b.solve();
         return b;
     }
 
@@ -365,6 +334,6 @@ public class FakeTxBuilder {
     }
 
     private static ECKey randomKey() {
-        return new ECKey();
+        return ECKey.random();
     }
 }

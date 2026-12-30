@@ -17,6 +17,8 @@
 package org.bitcoinj.walletfx.application;
 
 import com.google.common.util.concurrent.Service;
+import org.bitcoinj.core.Peer;
+import org.jspecify.annotations.Nullable;
 import javafx.application.Platform;
 import javafx.scene.input.KeyCombination;
 import javafx.stage.Stage;
@@ -24,7 +26,6 @@ import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.internal.PlatformUtils;
 import org.bitcoinj.core.Context;
-import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.kits.WalletAppKit;
 import org.bitcoinj.utils.AppDataDirectory;
 import org.bitcoinj.utils.BriefLogFormatter;
@@ -32,9 +33,7 @@ import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.DeterministicSeed;
 import org.bitcoinj.wallet.KeyChainGroupStructure;
 import org.bitcoinj.walletfx.utils.GuiUtils;
-import wallettemplate.WalletSetPasswordController;
 
-import javax.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
 
@@ -78,15 +77,6 @@ public abstract class WalletApplication implements AppDelegate {
         return applicationName;
     }
 
-    /**
-     * @return Parameters for network this wallet is running on
-     * @deprecated Use {@link #network} (or {@link NetworkParameters#of} if you really need a {@link NetworkParameters}.)
-     */
-    @Deprecated
-    public NetworkParameters params() {
-        return NetworkParameters.of(network);
-    }
-
     public BitcoinNetwork network() {
         return network;
     }
@@ -126,7 +116,11 @@ public abstract class WalletApplication implements AppDelegate {
         controller = loadController();
         primaryStage.setScene(controller.scene());
         startWalletAppKit(primaryStage);
-        controller.scene().getAccelerators().put(KeyCombination.valueOf("Shortcut+F"), () -> walletAppKit().peerGroup().getDownloadPeer().close());
+        controller.scene().getAccelerators().put(KeyCombination.valueOf("Shortcut+F"), () -> {
+            Peer peer =  walletAppKit().peerGroup().getDownloadPeer();
+            if (peer != null)
+                peer.close();
+        });
     }
 
     protected void startWalletAppKit(Stage primaryStage) throws IOException {
@@ -146,8 +140,6 @@ public abstract class WalletApplication implements AppDelegate {
         }
 
         primaryStage.show();
-
-        WalletSetPasswordController.initEstimatedKeyDerivationTime();
 
         walletAppKit.addListener(new Service.Listener() {
             @Override
@@ -188,17 +180,11 @@ public abstract class WalletApplication implements AppDelegate {
     }
 
     protected String suffixFromNetwork(BitcoinNetwork network) {
-        switch(network) {
-            case MAINNET:
-                return "main";
-            case TESTNET:
-                return "test";
-            case SIGNET:
-                return "signet";
-            case REGTEST:
-                return "regtest";
-            default:
-                throw new IllegalArgumentException("Unsupported network");
-        }
+        return switch (network) {
+            case MAINNET -> "main";
+            case TESTNET -> "test";
+            case SIGNET -> "signet";
+            case REGTEST -> "regtest";
+        };
     }
 }

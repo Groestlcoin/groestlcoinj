@@ -16,8 +16,7 @@
 
 package org.bitcoinj.testing;
 
-import org.bitcoinj.base.Coin;
-import org.bitcoinj.base.utils.MonetaryFormat;
+import org.bitcoinj.base.internal.MockAltNetwork;
 import org.bitcoinj.core.BitcoinSerializer;
 import org.bitcoinj.core.Block;
 import org.bitcoinj.core.NetworkParameters;
@@ -34,47 +33,15 @@ public class MockAltNetworkParams extends NetworkParameters {
 
     public MockAltNetworkParams() {
         super(new MockAltNetwork());
-        addressHeader = 48;
-        p2shHeader = 5;
-    }
-
-    @Override
-    public String getPaymentProtocolId() {
-        return null;
-    }
-
-    @Override
-    public void checkDifficultyTransitions(StoredBlock storedPrev, Block next, BlockStore blockStore) throws VerificationException, BlockStoreException {
-
     }
 
     @Override
     public Block getGenesisBlock() {
-        return null;
-    }
-
-    @Override
-    public Coin getMaxMoney() {
-        return (Coin) this.network.maxMoney();
-    }
-
-    @Override
-    public MonetaryFormat getMonetaryFormat() {
-        return null;
-    }
-
-    @Override
-    public String getUriScheme() {
-        return this.network.uriScheme();
-    }
-
-    @Override
-    public boolean hasMaxMoney() {
-        return this.network.hasMaxMoney();
+        throw new UnsupportedOperationException();
     }
 
     @Override
     public BitcoinSerializer getSerializer() {
-        return null;
+        throw new UnsupportedOperationException();
     }
 }

@@ -16,29 +16,27 @@
 
 package org.bitcoinj.crypto;
 
-import org.bouncycastle.math.ec.ECCurve;
-import org.bouncycastle.math.ec.ECFieldElement;
 import org.bouncycastle.math.ec.ECPoint;
 
-import javax.annotation.Nullable;
-import java.math.BigInteger;
+import org.jspecify.annotations.Nullable;
 import java.util.Arrays;
 import java.util.Objects;
 
 /**
- * A wrapper around ECPoint that delays decoding of the point for as long as possible. This is useful because point
- * encode/decode in Bouncy Castle is quite slow especially on Dalvik, as it often involves decompression/recompression.
+ * A wrapper around a SECP256K1 ECPoint that delays decoding of the point for as long as possible. This is useful
+ * because point encode/decode in Bouncy Castle is quite slow especially on Dalvik, as it often involves
+ * decompression/recompression.
+ * <p>
+ * Apart from the lazy field {@link #point}, instances of this class are immutable.
  */
-public class LazyECPoint {
-    // If curve is set, bits is also set. If curve is unset, point is set and bits is unset. Point can be set along
-    // with curve and bits when the cached form has been accessed and thus must have been converted.
-
-    private final ECCurve curve;
-    private final byte[] bits;
+@Deprecated
+public final class LazyECPoint {
+    // `bits` will be `null` if `LazyECPoint` is constructed from an (already decoded) point
+    // `bits` cannot be `null` if `point` is also `null`
+    private final byte @Nullable [] bits;
     private final boolean compressed;
 
-    // This field is effectively final - once set it won't change again. However it can be set after
-    // construction.
+    // This field is lazy - once set it won't change again. However, it can be set after construction.
     @Nullable
     private ECPoint point;
 
@@ -46,11 +44,9 @@ public class LazyECPoint {
      * Construct a LazyECPoint from a public key. Due to the delayed decoding of the point the validation of the
      * public key is delayed too, e.g. until a getter is called.
      *
-     * @param curve a curve the point is on
      * @param bits  public key bytes
      */
-    public LazyECPoint(ECCurve curve, byte[] bits) {
-        this.curve = curve;
+    public LazyECPoint(byte[] bits) {
         this.bits = bits;
         this.compressed = ECKey.isPubKeyCompressed(bits);
     }
@@ -64,7 +60,6 @@ public class LazyECPoint {
     public LazyECPoint(ECPoint point, boolean compressed) {
         this.point = Objects.requireNonNull(point).normalize();
         this.compressed = compressed;
-        this.curve = null;
         this.bits = null;
     }
 
@@ -86,10 +81,14 @@ public class LazyECPoint {
 
     public ECPoint get() {
         if (point == null)
-            point = curve.decodePoint(bits);
+            point = ECKey.decodeToBCPoint(Objects.requireNonNull(bits));
         return point;
     }
 
+    /**
+     * @deprecated Use {@link ECKey#getEncoded()}
+     */
+    @Deprecated
     public byte[] getEncoded() {
         if (bits != null)
             return Arrays.copyOf(bits, bits.length);
@@ -97,117 +96,17 @@ public class LazyECPoint {
             return get().getEncoded(compressed);
     }
 
-    // Delegated methods.
-
-    public ECPoint getDetachedPoint() {
-        return get().getDetachedPoint();
-    }
-
-    public boolean isInfinity() {
-        return get().isInfinity();
-    }
-
-    public ECPoint timesPow2(int e) {
-        return get().timesPow2(e);
-    }
-
-    public ECFieldElement getYCoord() {
-        return get().getYCoord();
-    }
-
-    public ECFieldElement[] getZCoords() {
-        return get().getZCoords();
-    }
-
-    public boolean isNormalized() {
-        return get().isNormalized();
-    }
-
-    public boolean isCompressed() {
+    // package-private
+    boolean isCompressedInternal() {
         return compressed;
     }
 
-    public ECPoint multiply(BigInteger k) {
-        return get().multiply(k);
-    }
-
-    public ECPoint subtract(ECPoint b) {
-        return get().subtract(b);
-    }
-
-    public boolean isValid() {
-        return get().isValid();
-    }
-
-    public ECPoint scaleY(ECFieldElement scale) {
-        return get().scaleY(scale);
-    }
-
-    public ECFieldElement getXCoord() {
-        return get().getXCoord();
-    }
-
-    public ECPoint scaleX(ECFieldElement scale) {
-        return get().scaleX(scale);
-    }
-
-    public boolean equals(ECPoint other) {
-        return get().equals(other);
-    }
-
-    public ECPoint negate() {
-        return get().negate();
-    }
-
-    public ECPoint threeTimes() {
-        return get().threeTimes();
-    }
-
-    public ECFieldElement getZCoord(int index) {
-        return get().getZCoord(index);
-    }
-
-    public byte[] getEncoded(boolean compressed) {
-        if (compressed == isCompressed() && bits != null)
+    // Canonical encoding is compressed encoding
+    private byte[] getCanonicalEncoding() {
+        if (isCompressedInternal() && bits != null)
             return Arrays.copyOf(bits, bits.length);
         else
-            return get().getEncoded(compressed);
-    }
-
-    public ECPoint add(ECPoint b) {
-        return get().add(b);
-    }
-
-    public ECPoint twicePlus(ECPoint b) {
-        return get().twicePlus(b);
-    }
-
-    public ECCurve getCurve() {
-        return get().getCurve();
-    }
-
-    public ECPoint normalize() {
-        return get().normalize();
-    }
-
-    public ECFieldElement getY() {
-        return this.normalize().getYCoord();
-    }
-
-    public ECPoint twice() {
-        return get().twice();
-    }
-
-    public ECFieldElement getAffineYCoord() {
-        return get().getAffineYCoord();
-    }
-
-    public ECFieldElement getAffineXCoord() {
-        return get().getAffineXCoord();
-    }
-
-    public ECFieldElement getX() {
-        return this.normalize().getXCoord();
+            return get().getEncoded(true);
     }
 
     @Override
@@ -220,9 +119,5 @@ public class LazyECPoint {
     @Override
     public int hashCode() {
         return Arrays.hashCode(getCanonicalEncoding());
-    }
-
-    private byte[] getCanonicalEncoding() {
-        return getEncoded(true);
     }
 }

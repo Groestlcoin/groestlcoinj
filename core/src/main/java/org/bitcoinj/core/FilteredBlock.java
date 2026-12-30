@@ -1,6 +1,5 @@
 /*
- * Copyright 2012 Matt Corallo
- * Copyright 2015 Andreas Schildbach
+ * Copyright by the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,8 +19,7 @@ package org.bitcoinj.core;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.base.internal.Buffers;
 
-import java.io.IOException;
-import java.io.OutputStream;
+import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.Collections;
@@ -37,15 +35,15 @@ import java.util.Objects;
  * 
  * <p>Instances of this class are not safe for use by multiple threads.</p>
  */
-public class FilteredBlock extends BaseMessage {
-    private Block header;
+public class FilteredBlock implements Message {
+    private final Block header;
 
-    private PartialMerkleTree merkleTree;
+    private final PartialMerkleTree merkleTree;
     private List<Sha256Hash> cachedTransactionHashes = null;
     
     // A set of transactions whose hashes are a subset of getTransactionHashes()
     // These were relayed as a part of the filteredblock getdata, ie likely weren't previously received as loose transactions
-    private Map<Sha256Hash, Transaction> associatedTransactions = new HashMap<>();
+    private final Map<Sha256Hash, Transaction> associatedTransactions = new HashMap<>();
 
     /**
      * Deserialize this message from a given payload.
@@ -68,12 +66,19 @@ public class FilteredBlock extends BaseMessage {
     }
 
     @Override
-    public void bitcoinSerializeToStream(OutputStream stream) throws IOException {
-        if (header.getTransactions() == null)
-            header.bitcoinSerializeToStream(stream);
+    public int messageSize() {
+        return Block.HEADER_SIZE +
+                merkleTree.messageSize();
+    }
+
+    @Override
+    public ByteBuffer write(ByteBuffer buf) throws BufferOverflowException {
+        if (header.isHeaderOnly())
+            header.write(buf);
         else
-            header.cloneAsHeader().bitcoinSerializeToStream(stream);
-        stream.write(merkleTree.serialize());
+            header.asHeader().write(buf);
+        merkleTree.write(buf);
+        return buf;
     }
 
     /**
@@ -96,7 +101,7 @@ public class FilteredBlock extends BaseMessage {
      * Gets a copy of the block header
      */
     public Block getBlockHeader() {
-        return header.cloneAsHeader();
+        return header.asHeader();
     }
     
     /** Gets the hash of the block represented in this Filtered Block */

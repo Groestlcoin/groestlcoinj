@@ -20,6 +20,7 @@ package org.bitcoinj.core;
 import org.bitcoinj.base.Address;
 import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.Coin;
+import org.bitcoinj.base.Difficulty;
 import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.base.internal.TimeUtils;
@@ -28,7 +29,6 @@ import org.bitcoinj.params.MainNetParams;
 import org.bitcoinj.params.SigNetParams;
 import org.bitcoinj.params.TestNet3Params;
 import org.bitcoinj.store.BlockStore;
-import org.bitcoinj.store.BlockStoreException;
 import org.bitcoinj.store.MemoryBlockStore;
 import org.bitcoinj.testing.FakeTxBuilder;
 import org.bitcoinj.utils.BriefLogFormatter;
@@ -48,7 +48,6 @@ import java.util.concurrent.CompletableFuture;
 
 import static org.bitcoinj.base.Coin.COIN;
 import static org.bitcoinj.base.Coin.FIFTY_COINS;
-import static org.bitcoinj.base.Coin.PREMINE_COINS;
 import static org.bitcoinj.base.Coin.ZERO;
 import static org.bitcoinj.base.Coin.valueOf;
 import static org.bitcoinj.testing.FakeTxBuilder.createFakeBlock;
@@ -128,17 +127,17 @@ public class BlockChainTest {
     @Test
     public void unconnectedBlocks() throws Exception {
         Context.propagate(new Context(100, Coin.ZERO, false, true));
-        Block b1 = TESTNET.getGenesisBlock().createNextBlock(coinbaseTo);
-        Block b2 = b1.createNextBlock(coinbaseTo);
-        Block b3 = b2.createNextBlock(coinbaseTo);
+        Block b1 = TestBlocks.createNextBlock(TESTNET.getGenesisBlock(), coinbaseTo);
+        Block b2 = TestBlocks.createNextBlock(b1, coinbaseTo);
+        Block b3 = TestBlocks.createNextBlock(b2, coinbaseTo);
         // Connected.
         assertTrue(testNetChain.add(b1));
         // Unconnected but stored. The head of the chain is still b1.
         assertFalse(testNetChain.add(b3));
-        assertEquals(testNetChain.getChainHead().getHeader(), b1.cloneAsHeader());
+        assertEquals(testNetChain.getChainHead().getHeader(), b1.asHeader());
         // Add in the middle block.
         assertTrue(testNetChain.add(b2));
-        assertEquals(testNetChain.getChainHead().getHeader(), b3.cloneAsHeader());
+        assertEquals(testNetChain.getChainHead().getHeader(), b3.asHeader());
     }
 
     // adds 2015 (interval-1) intermediate blocks between the transition points
@@ -150,7 +149,7 @@ public class BlockChainTest {
         Instant newTime = prev.time().plus(spacing);
         for (int i = 1; i < interval; i++) {
             newTime = newTime.plus(spacing);
-            Block newBlock = prev.createNextBlock(null, 1, newTime, epoch * interval + i);
+            Block newBlock = TestBlocks.createNextBlock(prev, null, 1, newTime, epoch * interval + i);
             assertTrue(chain.add(newBlock));
             prev = newBlock;
         }
@@ -160,7 +159,7 @@ public class BlockChainTest {
         int interval = chain.params.interval;
         Block prev = chain.getChainHead().getHeader();
         Instant newTime = prev.time().plus(spacing);
-        Block newBlock = prev.createNextBlock(null, 1, newTime, epoch * interval);
+        Block newBlock = TestBlocks.createNextBlock(prev, null, 1, newTime, epoch * interval);
         assertTrue(chain.add(newBlock));
     }
 
@@ -209,8 +208,8 @@ public class BlockChainTest {
         // genesis block is already there
         Block prev = chain.getChainHead().getHeader();
         Instant newTime = prev.time().plus(Duration.ofMinutes(10));
-        Block newBlock = prev.createNextBlock(null, 1, newTime, 1);
-        newBlock.setDifficultyTarget(newBlock.getDifficultyTarget() + 10);
+        Block newBlock = TestBlocks.createNextBlock(prev, null, 1, newTime, 1);
+        newBlock.setDifficultyTarget(Difficulty.ofCompact(newBlock.difficultyTarget().compact() + 10));
         assertTrue(chain.add(newBlock));
     }
 
@@ -219,17 +218,16 @@ public class BlockChainTest {
         assertTrue(testNetChain.add(getBlock1()));
         Block b2 = getBlock2();
         assertTrue(testNetChain.add(b2));
-        Block bad = new Block(Block.BLOCK_VERSION_GENESIS);
+        Block bad = new Block(Block.BLOCK_VERSION_GENESIS, b2.getHash());
         // Merkle root can be anything here, doesn't matter.
         bad.setMerkleRoot(Sha256Hash.wrap("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         // Nonce was just some number that made the hash < difficulty limit set below, it can be anything.
-        bad.setNonce(14054893);
+        bad.setNonce(140548933);
         bad.setTime(Instant.ofEpochSecond(1279242649));
-        bad.setPrevBlockHash(b2.getHash());
         // We're going to make this block so easy 50% of solutions will pass, and check it gets rejected for having a
         // bad difficulty target. Unfortunately the encoding mechanism means we cannot make one that accepts all
         // solutions.
-        bad.setDifficultyTarget(Block.EASIEST_DIFFICULTY_TARGET);
+        bad.setDifficultyTarget(Difficulty.EASIEST_DIFFICULTY_TARGET);
         try {
             testNetChain.add(bad);
             // The difficulty target above should be rejected on the grounds of being easier than the networks
@@ -294,9 +292,9 @@ public class BlockChainTest {
     public void duplicates() throws Exception {
         Context.propagate(new Context(100, Coin.ZERO, false, true));
         // Adding a block twice should not have any effect, in particular it should not send the block to the wallet.
-        Block b1 = TESTNET.getGenesisBlock().createNextBlock(coinbaseTo);
-        Block b2 = b1.createNextBlock(coinbaseTo);
-        Block b3 = b2.createNextBlock(coinbaseTo);
+        Block b1 = TestBlocks.createNextBlock(TESTNET.getGenesisBlock(), coinbaseTo);
+        Block b2 = TestBlocks.createNextBlock(b1, coinbaseTo);
+        Block b3 = TestBlocks.createNextBlock(b2, coinbaseTo);
         assertTrue(testNetChain.add(b1));
         assertEquals(b1, testNetChain.getChainHead().getHeader());
         assertTrue(testNetChain.add(b2));
@@ -312,8 +310,8 @@ public class BlockChainTest {
         Context.propagate(new Context(100, Coin.ZERO, false, true));
         // Covers issue 166 in which transactions that depend on each other inside a block were not always being
         // considered relevant.
-        Address somebodyElse = new ECKey().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
-        Block b1 = TESTNET.getGenesisBlock().createNextBlock(somebodyElse);
+        Address somebodyElse = ECKey.random().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
+        Block b1 = TestBlocks.createNextBlock(TESTNET.getGenesisBlock(), somebodyElse);
         ECKey key = testNetWallet.freshReceiveKey();
         Address addr = key.toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
         // Create a tx that gives us some coins, and another that spends it to someone else in the same block.
@@ -323,7 +321,6 @@ public class BlockChainTest {
         t2.addOutput(valueOf(2, 0), somebodyElse);
         b1.addTransaction(t1);
         b1.addTransaction(t2);
-        b1.solve();
         testNetChain.add(b1);
         assertEquals(Coin.ZERO, testNetWallet.getBalance());
     }
@@ -342,16 +339,16 @@ public class BlockChainTest {
         Address addressToSendTo = receiveKey.toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
 
         // Create a block, sending the coinbase to the coinbaseTo address (which is in the wallet).
-        Block b1 = TESTNET.getGenesisBlock().createNextBlockWithCoinbase(Block.BLOCK_VERSION_GENESIS, testNetWallet.currentReceiveKey().getPubKey(), height++);
+        Block b1 = TestBlocks.createNextBlockWithCoinbase(TESTNET.getGenesisBlock(), Block.BLOCK_VERSION_GENESIS, testNetWallet.currentReceiveKey().getPubKey(), height++);
         testNetChain.add(b1);
-        final Transaction coinbaseTransaction = b1.getTransactions().get(0);
+        final Transaction coinbaseTransaction = b1.transaction(0);
 
         // Check a transaction has been received.
         assertNotNull(coinbaseTransaction);
 
         // The coinbase tx is not yet available to spend.
         assertEquals(Coin.ZERO, testNetWallet.getBalance());
-        assertEquals(PREMINE_COINS, testNetWallet.getBalance(BalanceType.ESTIMATED));
+        assertEquals(FIFTY_COINS, testNetWallet.getBalance(BalanceType.ESTIMATED));
         assertFalse(testNetWallet.isTransactionMature(coinbaseTransaction));
 
         // Attempt to spend the coinbase - this should fail as the coinbase is not mature yet.
@@ -364,14 +361,14 @@ public class BlockChainTest {
         // Check that the coinbase is unavailable to spend for the next spendableCoinbaseDepth - 2 blocks.
         for (int i = 0; i < TESTNET.getSpendableCoinbaseDepth() - 2; i++) {
             // Non relevant tx - just for fake block creation.
-            Transaction tx2 = createFakeTx(TESTNET.network(), COIN, new ECKey().toAddress(ScriptType.P2PKH, TESTNET.network()));
+            Transaction tx2 = createFakeTx(TESTNET.network(), COIN, ECKey.random().toAddress(ScriptType.P2PKH, TESTNET.network()));
 
             Block b2 = createFakeBlock(testNetStore, height++, tx2).block;
             testNetChain.add(b2);
 
             // Wallet still does not have the coinbase transaction available for spend.
             assertEquals(Coin.ZERO, testNetWallet.getBalance());
-            assertEquals(PREMINE_COINS, testNetWallet.getBalance(BalanceType.ESTIMATED));
+            assertEquals(FIFTY_COINS, testNetWallet.getBalance(BalanceType.ESTIMATED));
 
             // The coinbase transaction is still not mature.
             assertFalse(testNetWallet.isTransactionMature(coinbaseTransaction));
@@ -385,17 +382,17 @@ public class BlockChainTest {
         }
 
         // Give it one more block - should now be able to spend coinbase transaction. Non relevant tx.
-        Transaction tx3 = createFakeTx(TESTNET.network(), COIN, new ECKey().toAddress(ScriptType.P2PKH, TESTNET.network()));
+        Transaction tx3 = createFakeTx(TESTNET.network(), COIN, ECKey.random().toAddress(ScriptType.P2PKH, TESTNET.network()));
         Block b3 = createFakeBlock(testNetStore, height++, tx3).block;
         testNetChain.add(b3);
 
         // Wallet now has the coinbase transaction available for spend.
-        assertEquals(PREMINE_COINS, testNetWallet.getBalance());
-        assertEquals(PREMINE_COINS, testNetWallet.getBalance(BalanceType.ESTIMATED));
+        assertEquals(FIFTY_COINS, testNetWallet.getBalance());
+        assertEquals(FIFTY_COINS, testNetWallet.getBalance(BalanceType.ESTIMATED));
         assertTrue(testNetWallet.isTransactionMature(coinbaseTransaction));
 
         // Create a spend with the coinbase BTC to the address in the second wallet - this should now succeed.
-        Transaction coinbaseSend2 = testNetWallet.createSend(addressToSendTo, valueOf(240639, 0));
+        Transaction coinbaseSend2 = testNetWallet.createSend(addressToSendTo, valueOf(49, 0));
         assertNotNull(coinbaseSend2);
 
         // Commit the coinbaseSpend to the first wallet and check the balances decrement.
@@ -410,30 +407,32 @@ public class BlockChainTest {
         assertEquals(COIN, testNetWallet.getBalance(BalanceType.AVAILABLE));
 
         // Check the balances in the second wallet.
-        assertEquals(valueOf(240639, 0), wallet2.getBalance(BalanceType.ESTIMATED));
-        assertEquals(valueOf(240639, 0), wallet2.getBalance(BalanceType.AVAILABLE));
+        assertEquals(valueOf(49, 0), wallet2.getBalance(BalanceType.ESTIMATED));
+        assertEquals(valueOf(49, 0), wallet2.getBalance(BalanceType.AVAILABLE));
     }
 
     // Some blocks from the test net.
     private static Block getBlock2() throws Exception {
-        Block b2 = new Block(Block.BLOCK_VERSION_GENESIS_TESTNET);
-        b2.setMerkleRoot(Sha256Hash.wrap("05d269aa0db7953528017a3b3d1d043fbf366b19e66796dac11ec985ff88b980"));
-        b2.setNonce(14198236);
-        b2.setTime(Instant.ofEpochSecond(1440017887L));
-        b2.setDifficultyTarget(0x1e00ffff);
-        b2.setPrevBlockHash(Sha256Hash.wrap("000000458242a5d60e943f0a9945c29040b32be35582d1bfd47b5c536f10ac30"));
+        Block b2 = new Block(Block.BLOCK_VERSION_GENESIS_TESTNET,
+                Sha256Hash.wrap("000000458242a5d60e943f0a9945c29040b32be35582d1bfd47b5c536f10ac30"),
+                Sha256Hash.wrap("05d269aa0db7953528017a3b3d1d043fbf366b19e66796dac11ec985ff88b980"),
+                Instant.ofEpochSecond(1440017887L),
+                Difficulty.ofCompact(0x1e00ffff),
+                14198236,
+                null);
         assertEquals("000000c0a0e62b9686bdcc93732927046c6b9270d1a5b56095c85765aa239522", b2.getHashAsString());
         Block.verifyHeader(b2);
         return b2;
     }
 
     private static Block getBlock1() throws Exception {
-        Block b1 = new Block(Block.BLOCK_VERSION_GENESIS_TESTNET);
-        b1.setMerkleRoot(Sha256Hash.wrap("fb6cde21ddf87d46a9816f9a107a05b375ff65d48ba3a6da48d5d48af62ec177"));
-        b1.setNonce(17166854);
-        b1.setTime(Instant.ofEpochSecond(1440017729L));
-        b1.setDifficultyTarget(0x1e00ffff);
-        b1.setPrevBlockHash(Sha256Hash.wrap("000000ffbb50fc9898cdd36ec163e6ba23230164c0052a28876255b7dcf2cd36"));
+        Block b1 = new Block(Block.BLOCK_VERSION_GENESIS_TESTNET,
+                Sha256Hash.wrap("000000ffbb50fc9898cdd36ec163e6ba23230164c0052a28876255b7dcf2cd36"),
+                Sha256Hash.wrap("fb6cde21ddf87d46a9816f9a107a05b375ff65d48ba3a6da48d5d48af62ec177"),
+                Instant.ofEpochSecond(1440017729L),
+                Difficulty.ofCompact(0x1e00ffff),
+                17166854,
+                null);
         assertEquals("000000458242a5d60e943f0a9945c29040b32be35582d1bfd47b5c536f10ac30", b1.getHashAsString());
         Block.verifyHeader(b1);
         return b1;
@@ -480,27 +479,27 @@ public class BlockChainTest {
         Context.propagate(new Context(100, Coin.ZERO, false, true));
         // This test simulates an issue on Android, that causes the VM to crash while receiving a block, so that the
         // block store is persisted but the wallet is not.
-        Block b1 = TESTNET.getGenesisBlock().createNextBlock(coinbaseTo);
-        Block b2 = b1.createNextBlock(coinbaseTo);
+        Block b1 = TestBlocks.createNextBlock(TESTNET.getGenesisBlock(), coinbaseTo);
+        Block b2 = TestBlocks.createNextBlock(b1, coinbaseTo);
         // Add block 1, no frills.
         assertTrue(testNetChain.add(b1));
-        assertEquals(b1.cloneAsHeader(), testNetChain.getChainHead().getHeader());
+        assertEquals(b1.asHeader(), testNetChain.getChainHead().getHeader());
         assertEquals(1, testNetChain.getBestChainHeight());
         assertEquals(1, testNetWallet.getLastBlockSeenHeight());
         // Add block 2 while wallet is disconnected, to simulate crash.
         testNetChain.removeWallet(testNetWallet);
         assertTrue(testNetChain.add(b2));
-        assertEquals(b2.cloneAsHeader(), testNetChain.getChainHead().getHeader());
+        assertEquals(b2.asHeader(), testNetChain.getChainHead().getHeader());
         assertEquals(2, testNetChain.getBestChainHeight());
         assertEquals(1, testNetWallet.getLastBlockSeenHeight());
         // Add wallet back. This will detect the height mismatch and repair the damage done.
         testNetChain.addWallet(testNetWallet);
-        assertEquals(b1.cloneAsHeader(), testNetChain.getChainHead().getHeader());
+        assertEquals(b1.asHeader(), testNetChain.getChainHead().getHeader());
         assertEquals(1, testNetChain.getBestChainHeight());
         assertEquals(1, testNetWallet.getLastBlockSeenHeight());
         // Now add block 2 correctly.
         assertTrue(testNetChain.add(b2));
-        assertEquals(b2.cloneAsHeader(), testNetChain.getChainHead().getHeader());
+        assertEquals(b2.asHeader(), testNetChain.getChainHead().getHeader());
         assertEquals(2, testNetChain.getBestChainHeight());
         assertEquals(2, testNetWallet.getLastBlockSeenHeight());
     }

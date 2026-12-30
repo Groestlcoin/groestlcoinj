@@ -17,9 +17,9 @@
 
 package org.bitcoinj.crypto;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.hashengineering.crypto.Groestl;
+import com.google.common.primitives.UnsignedBytes;
 import org.bitcoinj.base.Network;
 import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.internal.ByteUtils;
@@ -29,7 +29,7 @@ import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.crypto.internal.CryptoUtils;
 import org.bouncycastle.math.ec.ECPoint;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.time.Instant;
@@ -57,36 +57,50 @@ public class DeterministicKey extends ECKey {
         return cn1.compareTo(cn2);
     };
 
+    @Nullable
     private final DeterministicKey parent;
-    private final HDPath childNumberPath;
+    private final HDPath.HDPartialPath childNumberPath;
     private final int depth;
-    private int parentFingerprint; // 0 if this key is root node of key hierarchy
+    private final int parentFingerprint; // 0 if this key is root node of key hierarchy
 
     /** 32 bytes */
     private final byte[] chainCode;
 
-    /** Constructs a key from its components. This is not normally something you should use. */
-    public DeterministicKey(List<ChildNumber> childNumberPath,
+    /**
+     * Constructs a key from its components. This is not normally something you should use.
+     * @deprecated Use {@link DeterministicKey#DeterministicKey(HDPath.HDPartialPath, byte[], ECPoint, BigInteger, DeterministicKey)}
+     */
+    @Deprecated
+    public DeterministicKey(HDPath.HDPartialPath childNumberPath,
                             byte[] chainCode,
                             LazyECPoint publicAsPoint,
                             @Nullable BigInteger priv,
                             @Nullable DeterministicKey parent) {
-        super(priv, publicAsPoint.compress());
-        checkArgument(chainCode.length == 32);
-        this.parent = parent;
-        this.childNumberPath = HDPath.M(Objects.requireNonNull(childNumberPath));
-        this.chainCode = Arrays.copyOf(chainCode, chainCode.length);
-        this.depth = parent == null ? 0 : parent.depth + 1;
-        this.parentFingerprint = (parent != null) ? parent.getFingerprint() : 0;
+        this(childNumberPath, chainCode, publicAsPoint.get(), priv, parent);
     }
 
-    public DeterministicKey(List<ChildNumber> childNumberPath,
+    /** Constructs a key from its components. This is not normally something you should use. */
+    public DeterministicKey(HDPath.HDPartialPath childNumberPath,
+                            byte[] chainCode,
+                            ECPoint publicAsPoint,
+                            @Nullable BigInteger priv,
+                            @Nullable DeterministicKey parent) {
+        this(priv, publicAsPoint, parent == null ? 0 : parent.depth + 1, parent,
+                parent != null ? parent.getFingerprint() : 0, chainCode, childNumberPath, null, null);
+    }
+
+    /**
+     * @deprecated Uncompressed points aren't allowed. Use {@link DeterministicKey#DeterministicKey(HDPath.HDPartialPath, byte[], ECPoint, BigInteger, DeterministicKey)}.
+     */
+    @Deprecated
+    public DeterministicKey(HDPath.HDPartialPath childNumberPath,
                             byte[] chainCode,
                             ECPoint publicAsPoint,
                             boolean compressed,
                             @Nullable BigInteger priv,
                             @Nullable DeterministicKey parent) {
-        this(childNumberPath, chainCode, new LazyECPoint(publicAsPoint, compressed), priv, parent);
+        this(childNumberPath, chainCode, publicAsPoint, priv, parent);
+        checkArgument(compressed, () -> "pub must be compressed");
     }
 
     /** Constructs a key from its components. This is not normally something you should use. */
@@ -94,34 +108,43 @@ public class DeterministicKey extends ECKey {
                             byte[] chainCode,
                             BigInteger priv,
                             @Nullable DeterministicKey parent) {
-        super(priv, ECKey.publicPointFromPrivate(priv), true);
-        checkArgument(chainCode.length == 32);
-        this.parent = parent;
-        this.childNumberPath = Objects.requireNonNull(hdPath);
-        this.chainCode = Arrays.copyOf(chainCode, chainCode.length);
-        this.depth = parent == null ? 0 : parent.depth + 1;
-        this.parentFingerprint = (parent != null) ? parent.getFingerprint() : 0;
-    }
-
-    /** Constructs a key from its components. This is not normally something you should use. */
-    public DeterministicKey(List<ChildNumber> childNumberPath,
-                            byte[] chainCode,
-                            KeyCrypter crypter,
-                            LazyECPoint pub,
-                            EncryptedData priv,
-                            @Nullable DeterministicKey parent) {
-        this(childNumberPath, chainCode, pub, null, parent);
-        this.encryptedPrivateKey = Objects.requireNonNull(priv);
-        this.keyCrypter = Objects.requireNonNull(crypter);
+        this(priv, ECKey.publicBCPointFromPrivate(priv), parent == null ? 0 : parent.depth + 1,
+                parent, parent != null ? parent.getFingerprint() : 0, chainCode, hdPath, null, null);
     }
 
     /**
-     * Return the fingerprint of this key's parent as an int value, or zero if this key is the
+     * Constructs a key from its components. This is not normally something you should use.
+     * @deprecated Use {@link DeterministicKey#DeterministicKey(HDPath.HDPartialPath, byte[], ECPoint, DeterministicKey, EncryptedData, KeyCrypter)}
+     */
+    @Deprecated
+    public DeterministicKey(HDPath.HDPartialPath childNumberPath,
+                            byte[] chainCode,
+                            KeyCrypter crypter,
+                            LazyECPoint pub,
+                            EncryptedData encryptedPrivateKey,
+                            @Nullable DeterministicKey parent) {
+        this(childNumberPath, chainCode, pub.get(), parent,
+                Objects.requireNonNull(encryptedPrivateKey), Objects.requireNonNull(crypter));
+    }
+
+    /** Constructs a key from its components. This is not normally something you should use. */
+    public DeterministicKey(HDPath.HDPartialPath childNumberPath,
+                            byte[] chainCode,
+                            ECPoint pub,
+                            @Nullable DeterministicKey parent,
+                            EncryptedData encryptedPrivateKey,
+                            KeyCrypter crypter) {
+        this(null, pub, parent == null ? 0 : parent.depth + 1, parent,
+                parent != null ? parent.getFingerprint() : 0, chainCode, childNumberPath,
+                Objects.requireNonNull(encryptedPrivateKey), Objects.requireNonNull(crypter));
+    }
+
+    /**
+     * Return the fingerprint of a key's parent as an int value, or zero if the key is the
      * root node of the key hierarchy.  Raise an exception if the arguments are inconsistent.
      * This method exists to avoid code repetition in the constructors.
      */
-    private int ascertainParentFingerprint(int parentFingerprint)
-    throws IllegalArgumentException {
+    private static int ascertainParentFingerprint(@Nullable DeterministicKey parent, int parentFingerprint) throws IllegalArgumentException {
         if (parentFingerprint != 0) {
             if (parent != null)
                 checkArgument(parent.getFingerprint() == parentFingerprint, () ->
@@ -134,20 +157,31 @@ public class DeterministicKey extends ECKey {
      * Constructs a key from its components, including its public key data and possibly-redundant
      * information about its parent key.  Invoked when deserializing, but otherwise not something that
      * you normally should use.
+     * @deprecated Use {@link DeterministicKey#DeterministicKey(HDPath, byte[], ECPoint, DeterministicKey, int, int)}
      */
-    public DeterministicKey(List<ChildNumber> childNumberPath,
+    @Deprecated
+    public DeterministicKey(HDPath childNumberPath,
                             byte[] chainCode,
                             LazyECPoint publicAsPoint,
                             @Nullable DeterministicKey parent,
                             int depth,
                             int parentFingerprint) {
-        super(null, publicAsPoint.compress());
-        checkArgument(chainCode.length == 32);
-        this.parent = parent;
-        this.childNumberPath = HDPath.M(Objects.requireNonNull(childNumberPath));
-        this.chainCode = Arrays.copyOf(chainCode, chainCode.length);
-        this.depth = depth;
-        this.parentFingerprint = ascertainParentFingerprint(parentFingerprint);
+        this(childNumberPath, chainCode, publicAsPoint.get(), parent, depth, parentFingerprint);
+    }
+
+    /**
+     * Constructs a key from its components, including its public key data and possibly-redundant
+     * information about its parent key.  Invoked when deserializing, but otherwise not something that
+     * you normally should use.
+     */
+    public DeterministicKey(HDPath childNumberPath,
+                            byte[] chainCode,
+                            ECPoint publicAsPoint,
+                            @Nullable DeterministicKey parent,
+                            int depth,
+                            int parentFingerprint) {
+        this(null, publicAsPoint, depth, parent, parentFingerprint, chainCode, childNumberPath,
+                null, null);
     }
 
     /**
@@ -155,47 +189,83 @@ public class DeterministicKey extends ECKey {
      * information about its parent key.  Invoked when deserializing, but otherwise not something that
      * you normally should use.
      */
-    public DeterministicKey(List<ChildNumber> childNumberPath,
+    public DeterministicKey(HDPath childNumberPath,
                             byte[] chainCode,
                             BigInteger priv,
                             @Nullable DeterministicKey parent,
                             int depth,
                             int parentFingerprint) {
-        super(priv, ECKey.publicPointFromPrivate(priv), true);
-        checkArgument(chainCode.length == 32);
-        this.parent = parent;
-        this.childNumberPath = HDPath.M(Objects.requireNonNull(childNumberPath));
-        this.chainCode = Arrays.copyOf(chainCode, chainCode.length);
-        this.depth = depth;
-        this.parentFingerprint = ascertainParentFingerprint(parentFingerprint);
+        this(priv, ECKey.publicBCPointFromPrivate(priv), depth, parent, parentFingerprint,
+                chainCode, childNumberPath, null, null);
     }
 
-    
-    /** Clones the key */
+    /** @deprecated use {@link #withParent(DeterministicKey)} */
+    @Deprecated
     public DeterministicKey(DeterministicKey keyToClone, DeterministicKey newParent) {
-        super(keyToClone.priv, keyToClone.pub.get(), keyToClone.pub.isCompressed());
-        this.parent = newParent;
-        this.childNumberPath = keyToClone.childNumberPath;
-        this.chainCode = keyToClone.chainCode;
-        this.encryptedPrivateKey = keyToClone.encryptedPrivateKey;
-        this.depth = this.childNumberPath.size();
-        this.parentFingerprint = this.parent.getFingerprint();
+        this(keyToClone.getNullableS(), keyToClone.getPubKeyPoint(), keyToClone.childNumberPath.size(), newParent,
+                newParent.getFingerprint(), keyToClone.chainCode, keyToClone.childNumberPath, null, null);
     }
 
     /**
-     * Returns the path through some {@link DeterministicHierarchy} which reaches this keys position in the tree.
-     * A path can be written as 0/1/0 which means the first child of the root, the second child of that node, then
-     * the first child of that node.
+     * Canonical constructor.
+     * <p>
+     * Note on keys with an unusually large depth: due to a restriction of the serialization format, keys with a depth
+     * greater than 255 cannot be serialized to Base58. This affects methods {@link #serializePubB58(Network)} and
+     * {@link #serializePrivB58(Network)}, but not ProtoBuf-serialization or key derivation in itself.
+     *
+     * @param priv                private key, or {@code null} if public key only
+     * @param pub                 public key, corresponding to private key (if present)
+     * @param depth               depth of this key in the path, {@code 0} means master key
+     * @param parent              parent deterministic key, or {@code null} if unknown or this is master key
+     * @param parentFingerprint   4 byte fingerprint of parent key, or {0} if parent unknown or this is master key
+     * @param chainCode           32 bytes of chain code
+     * @param hdPath              path leading up to this key
+     * @param encryptedPrivateKey private key in encrypted form
+     * @param keyCrypter          crypter to use for decrypting the private key
      */
-    public HDPath getPath() {
+    private DeterministicKey(@Nullable BigInteger priv, ECPoint pub, int depth, @Nullable DeterministicKey parent,
+                             int parentFingerprint, byte[] chainCode, HDPath hdPath,
+                             @Nullable EncryptedData encryptedPrivateKey, @Nullable KeyCrypter keyCrypter) {
+        super(priv, pub, encryptedPrivateKey, keyCrypter);
+        checkArgument(chainCode.length == 32);
+        this.depth = depth;
+        this.parent = parent;
+        this.parentFingerprint = ascertainParentFingerprint(parent, parentFingerprint);
+        this.chainCode = Arrays.copyOf(chainCode, chainCode.length);
+        this.childNumberPath = Objects.requireNonNull(hdPath).asPartial();
+    }
+
+    /**
+     * Returns an {@link HDPath.HDPartialPath} to this key's position in the tree. It is <i>almost</i> a full path
+     * that is missing only the prefix.
+     * @return path to the key without the {@code 'm'} or {@code 'M'} prefix
+     */
+    public HDPath.HDPartialPath getPath() {
         return childNumberPath;
+    }
+
+    /**
+     * Returns the {@link HDPath.HDFullPath} through the {@link DeterministicHierarchy} to this key's position in the tree.
+     * A path can be written as {@code M/0/1/0} which means the first child of the root, the second child of that node, then
+     * the first child of that node.
+     * @return A full path starting with {@code 'm'} or {@code 'M'} depending upon whether ths private key is available.
+     */
+    public HDPath.HDFullPath fullPath() {
+        return childNumberPath.asFull(prefix());
+    }
+
+    /**
+     * @return The prefix {@code 'm'} or {@code 'M'} for this key's HD path.
+     */
+    public HDPath.Prefix prefix() {
+        return isWatching() ? HDPath.Prefix.PUBLIC : HDPath.Prefix.PRIVATE;
     }
 
     /**
      * Returns the path of this key as a human-readable string starting with M or m to indicate the master key.
      */
     public String getPathAsString() {
-        return getPath().toString();
+        return fullPath().toString();
     }
 
     /**
@@ -257,31 +327,61 @@ public class DeterministicKey extends ECKey {
     }
 
     /**
-     * Returns the same key with the private bytes removed. May return the same instance. The purpose of this is to save
+     * Returns the same key with the private keys (cleartext and encrypted) removed. May return the same instance.
+     * <p>
+     * The purpose of this is to save
      * memory: the private key can always be very efficiently rederived from a parent that a private key, so storing
      * all the private keys in RAM is a poor tradeoff especially on constrained devices. This means that the returned
      * key may still be usable for signing and so on, so don't expect it to be a true pubkey-only object! If you want
-     * that then you should follow this call with a call to {@link #dropParent()}.
+     * that then you should follow this call with a call to {@link #withoutParent()}.
+     *
+     * @return this key without private key
      */
+    public DeterministicKey withoutPrivateKey() {
+        return !super.hasPrivKey() && encryptedPrivateKey == null && keyCrypter == null ?
+                this :
+                new DeterministicKey(null, getPubKeyPoint(), depth, parent, parentFingerprint, chainCode, childNumberPath,
+                        null, null);
+    }
+
+    /** @deprecated use {@link #withoutPrivateKey()} */
+    @Deprecated
     public DeterministicKey dropPrivateBytes() {
-        if (isPubKeyOnly())
-            return this;
-        else
-            return new DeterministicKey(getPath(), getChainCode(), pub, null, parent);
+        return withoutPrivateKey();
     }
 
     /**
-     * <p>Returns the same key with the parent pointer removed (it still knows its own path and the parent fingerprint).</p>
+     * Returns the same key with another parent and parent fingerprint. The depth is derived from the parent by
+     * incrementing.
      *
-     * <p>If this key doesn't have private key bytes stored/cached itself, but could rederive them from the parent, then
-     * the new key returned by this method won't be able to do that. Thus, using dropPrivateBytes().dropParent() on a
-     * regular DeterministicKey will yield a new DeterministicKey that cannot sign or do other things involving the
-     * private key at all.</p>
+     * @param parent new parent
+     * @return key with another parent, parent fingerprint and depth derived from parent
      */
+    public DeterministicKey withParent(DeterministicKey parent) {
+        Objects.requireNonNull(parent);
+        return new DeterministicKey(this.getNullableS(), this.getPubKeyPoint(), parent.getDepth() + 1, parent, parent.getFingerprint(),
+                this.chainCode, this.childNumberPath, this.encryptedPrivateKey, this.keyCrypter);
+    }
+
+    /**
+     * Returns the same key with the parent pointer removed. It still knows its own path and the parent fingerprint.
+     * <p>
+     * If this key doesn't have private key bytes stored/cached itself, but could rederive them from the parent, then
+     * the new key returned by this method won't be able to do that. Thus, using withoutPrivateKey().withoutParent() on a
+     * regular DeterministicKey will yield a new DeterministicKey that cannot sign or do other things involving the
+     * private key at all.
+     *
+     * @return this key without parent pointer
+     */
+    public DeterministicKey withoutParent() {
+        return new DeterministicKey(getNullableS(), getPubKeyPoint(), depth, null, parentFingerprint, chainCode, childNumberPath,
+                encryptedPrivateKey, keyCrypter);
+    }
+
+    /** @deprecated use {@link #withoutParent()} */
+    @Deprecated
     public DeterministicKey dropParent() {
-        DeterministicKey key = new DeterministicKey(getPath(), getChainCode(), pub, priv, null);
-        key.parentFingerprint = parentFingerprint;
-        return key;
+        return withoutParent();
     }
 
     static byte[] addChecksum(byte[] input) {
@@ -306,9 +406,9 @@ public class DeterministicKey extends ECKey {
         final byte[] privKeyBytes = getPrivKeyBytes();
         checkState(privKeyBytes != null, () -> "Private key is not available");
         EncryptedData encryptedPrivateKey = keyCrypter.encrypt(privKeyBytes, aesKey);
-        DeterministicKey key = new DeterministicKey(childNumberPath, chainCode, keyCrypter, pub, encryptedPrivateKey, newParent);
+        DeterministicKey key = new DeterministicKey(childNumberPath, chainCode, getPubKeyPoint(), newParent, encryptedPrivateKey, keyCrypter);
         if (newParent == null) {
-            Optional<Instant> creationTime = this.creationTime();
+            Optional<Instant> creationTime = this.getCreationTime();
             if (creationTime.isPresent())
                 key.setCreationTime(creationTime.get());
             else
@@ -331,10 +431,9 @@ public class DeterministicKey extends ECKey {
         return findParentWithPrivKey() != null;
     }
 
-    @Nullable
     @Override
-    public byte[] getSecretBytes() {
-        return priv != null ? getPrivKeyBytes() : null;
+    public byte @Nullable [] getSecretBytes() {
+        return super.hasPrivKey() ? getPrivKeyBytes() : null;
     }
 
     /**
@@ -344,7 +443,7 @@ public class DeterministicKey extends ECKey {
      */
     @Override
     public boolean isEncrypted() {
-        return priv == null && (super.isEncrypted() || (parent != null && parent.isEncrypted()));
+        return !super.hasPrivKey() && (super.isEncrypted() || (parent != null && parent.isEncrypted()));
     }
 
     /**
@@ -388,7 +487,7 @@ public class DeterministicKey extends ECKey {
         if (!Arrays.equals(key.getPubKey(), getPubKey()))
             throw new KeyCrypterException.PublicPrivateMismatch("Provided AES key is wrong");
         if (parent == null) {
-            Optional<Instant> creationTime = this.creationTime();
+            Optional<Instant> creationTime = this.getCreationTime();
             if (creationTime.isPresent())
                 key.setCreationTime(creationTime.get());
             else
@@ -421,17 +520,19 @@ public class DeterministicKey extends ECKey {
         }
         if (cursor == null)
             throw new KeyCrypterException("Neither this key nor its parents have an encrypted private key");
+        Objects.requireNonNull(cursor.encryptedPrivateKey);
         byte[] parentalPrivateKeyBytes = keyCrypter.decrypt(cursor.encryptedPrivateKey, aesKey);
         if (parentalPrivateKeyBytes.length != 32)
             throw new KeyCrypterException.InvalidCipherText(
                     "Decrypted key must be 32 bytes long, but is " + parentalPrivateKeyBytes.length);
-        return derivePrivateKeyDownwards(cursor, parentalPrivateKeyBytes);
+        return derivePrivateKeyDownwards(cursor, ByteUtils.bytesToBigInteger(parentalPrivateKeyBytes));
     }
 
+    @Nullable
     private DeterministicKey findParentWithPrivKey() {
         DeterministicKey cursor = this;
         while (cursor != null) {
-            if (cursor.priv != null) break;
+            if (cursor.getNullableS() != null) break;
             cursor = cursor.parent;
         }
         return cursor;
@@ -440,26 +541,26 @@ public class DeterministicKey extends ECKey {
     @Nullable
     private BigInteger findOrDerivePrivateKey() {
         DeterministicKey cursor = findParentWithPrivKey();
-        if (cursor == null)
+        if (cursor == null || cursor.getNullableS() == null)
             return null;
-        return derivePrivateKeyDownwards(cursor, cursor.priv.toByteArray());
+        return derivePrivateKeyDownwards(cursor, cursor.getNullableS());
     }
 
-    private BigInteger derivePrivateKeyDownwards(DeterministicKey cursor, byte[] parentalPrivateKeyBytes) {
+    private BigInteger derivePrivateKeyDownwards(DeterministicKey cursor, BigInteger parentalPrivateKey) {
         DeterministicKey downCursor = new DeterministicKey(cursor.childNumberPath, cursor.chainCode,
-                cursor.pub, ByteUtils.bytesToBigInteger(parentalPrivateKeyBytes), cursor.parent);
-        // Now we have to rederive the keys along the path back to ourselves. That path can be found by just truncating
-        // our path with the length of the parents path.
-        List<ChildNumber> path = childNumberPath.subList(cursor.getPath().size(), childNumberPath.size());
+                cursor.getPubKeyPoint(), parentalPrivateKey, cursor.parent);
+        // Now we have to re-derive the keys along the path back to ourselves. That path can be found by just truncating
+        // our path with the length of the parent's path.
+        List<ChildNumber> path = childNumberPath.list().subList(cursor.getPath().size(), childNumberPath.size());
         for (ChildNumber num : path) {
             downCursor = HDKeyDerivation.deriveChildKey(downCursor, num);
         }
         // downCursor is now the same key as us, but with private key bytes.
         // If it's not, it means we tried decrypting with an invalid password and earlier checks e.g. for padding didn't
         // catch it.
-        if (!downCursor.pub.equals(pub))
+        if (!downCursor.getPubKeyPoint().equals(getPubKeyPoint()))
             throw new KeyCrypterException.PublicPrivateMismatch("Could not decrypt bytes");
-        return Objects.requireNonNull(downCursor.priv);
+        return Objects.requireNonNull(downCursor.getNullableS());
     }
 
     /**
@@ -481,21 +582,13 @@ public class DeterministicKey extends ECKey {
         final BigInteger key = findOrDerivePrivateKey();
         checkState(key != null, () ->
                 "private key bytes not available");
+        Objects.requireNonNull(key);
         return key;
     }
 
-    @VisibleForTesting
+    // For testing only
     byte[] serialize(Network network, boolean pub) {
         return serialize(network, pub, ScriptType.P2PKH);
-    }
-
-    /**
-     * @deprecated Use {@link #serialize(Network, boolean)}
-     */
-    @VisibleForTesting
-    @Deprecated
-    byte[] serialize(NetworkParameters params, boolean pub) {
-        return serialize(params.network(), pub);
     }
 
     // TODO: remove outputScriptType parameter and merge with the two-param serialize() method. When deprecated serializePubB58/serializePrivB58 methods are removed.
@@ -509,7 +602,7 @@ public class DeterministicKey extends ECKey {
             ser.putInt(pub ? params.getBip32HeaderP2WPKHpub() : params.getBip32HeaderP2WPKHpriv());
         else
             throw new IllegalStateException(outputScriptType.toString());
-        ser.put((byte) getDepth());
+        ser.put(UnsignedBytes.checkedCast(getDepth()));
         ser.putInt(getParentFingerprint());
         ser.putInt(getChildNumber().i());
         ser.put(getChainCode());
@@ -533,14 +626,6 @@ public class DeterministicKey extends ECKey {
     }
 
     /**
-     * @deprecated Use {@link #serializePubB58(Network, ScriptType)}
-     */
-    @Deprecated
-    public String serializePubB58(NetworkParameters params, ScriptType outputScriptType) {
-        return serializePubB58(params.network(), outputScriptType);
-    }
-
-    /**
      * Serialize private key to Base58
      * <p>
      * outputScriptType should not be used in generating "xprv" format. (and "zprv", "vprv", etc. should not be used)
@@ -555,14 +640,6 @@ public class DeterministicKey extends ECKey {
     }
 
     /**
-     * @deprecated Use {@link #serializePrivB58(Network, ScriptType)}
-     */
-    @Deprecated
-    public String serializePrivB58(NetworkParameters params, ScriptType outputScriptType) {
-        return serializePrivB58(params.network(), outputScriptType);
-    }
-
-    /**
      * Serialize public key to Base58 (either "xpub" or "tpub")
      * @param network which network to serialize key for
      * @return the key serialized as a Base58 address
@@ -572,28 +649,12 @@ public class DeterministicKey extends ECKey {
     }
 
     /**
-     * @deprecated Use {@link #serializePubB58(Network)}
-     */
-    @Deprecated
-    public String serializePubB58(NetworkParameters params) {
-        return serializePubB58(params.network());
-    }
-
-    /**
      * Serialize private key to Base58 (either "xprv" or "tprv")
      * @param network which network to serialize key for
      * @return the key serialized as a Base58 address
      */
     public String serializePrivB58(Network network) {
         return toBase58(serialize(network, false));
-    }
-
-    /**
-     * @deprecated Use {@link #serializePrivB58(Network)}
-     */
-    @Deprecated
-    public String serializePrivB58(NetworkParameters params) {
-        return serializePrivB58(params.network());
     }
 
     static String toBase58(byte[] ser) {
@@ -606,14 +667,6 @@ public class DeterministicKey extends ECKey {
     }
 
     /**
-     * @deprecated Use {@link #deserializeB58(String, Network)}
-     */
-    @Deprecated
-    public static DeterministicKey deserializeB58(String base58, NetworkParameters params) {
-        return deserializeB58(base58, params.network());
-    }
-
-    /**
       * Deserialize a base-58-encoded HD Key.
       *  @param parent The parent node in the given key's deterministic hierarchy.
       *  @throws IllegalArgumentException if the base58 encoded key could not be parsed.
@@ -623,27 +676,10 @@ public class DeterministicKey extends ECKey {
     }
 
     /**
-     * @deprecated Use {@link #deserializeB58(DeterministicKey, String, Network)}
-     */
-    @Deprecated
-    public static DeterministicKey deserializeB58(@Nullable DeterministicKey parent, String base58, NetworkParameters params) {
-        return deserializeB58(parent, base58, params.network());
-    }
-
-    /**
       * Deserialize an HD Key with no parent
       */
     public static DeterministicKey deserialize(Network network, byte[] serializedKey) {
         return deserialize(network, serializedKey, null);
-    }
-
-    /**
-     * Deserialize an HD Key with no parent
-     * @deprecated Use {@link #deserialize(Network, byte[])}
-     */
-    @Deprecated
-    public static DeterministicKey deserialize(NetworkParameters params, byte[] serializedKey) {
-        return deserialize(params.network(), serializedKey);
     }
 
     /**
@@ -659,11 +695,11 @@ public class DeterministicKey extends ECKey {
         final boolean priv = header == params.getBip32HeaderP2PKHpriv() || header == params.getBip32HeaderP2WPKHpriv();
         if (!(pub || priv))
             throw new IllegalArgumentException("Unknown header bytes: " + toBase58(serializedKey).substring(0, 4));
-        int depth = buffer.get() & 0xFF; // convert signed byte to positive int since depth cannot be negative
+        int depth = Byte.toUnsignedInt(buffer.get()); // convert signed byte to positive int since depth cannot be negative
         final int parentFingerprint = buffer.getInt();
         final int i = buffer.getInt();
         final ChildNumber childNumber = new ChildNumber(i);
-        HDPath path;
+        HDPath.HDPartialPath path;
         if (parent != null) {
             if (parentFingerprint == 0)
                 throw new IllegalArgumentException("Parent was provided but this key doesn't have one");
@@ -678,8 +714,8 @@ public class DeterministicKey extends ECKey {
                 // This can happen when deserializing an account key for a watching wallet.  In this case, we assume that
                 // the client wants to conceal the key's position in the hierarchy.  The path is truncated at the
                 // parent's node.
-                path = HDPath.M(childNumber);
-            else path = HDPath.M();
+                path = HDPath.partial(childNumber);
+            else path = HDPath.partial();
         }
         byte[] chainCode = new byte[32];
         buffer.get(chainCode);
@@ -688,33 +724,22 @@ public class DeterministicKey extends ECKey {
         checkArgument(!buffer.hasRemaining(), () ->
                 "found unexpected data in key");
         if (pub) {
-            return new DeterministicKey(path, chainCode, new LazyECPoint(ECKey.CURVE.getCurve(), data), parent, depth, parentFingerprint);
+            return new DeterministicKey(path, chainCode, ECKey.decodeToBCPoint(data), parent, depth, parentFingerprint);
         } else {
             return new DeterministicKey(path, chainCode, ByteUtils.bytesToBigInteger(data), parent, depth, parentFingerprint);
         }
     }
 
-
-
-    /**
-     * Deserialize an HD Key.
-     * @deprecated Use {@link #deserialize(Network, byte[], DeterministicKey)}
-     */
-    @Deprecated
-    public static DeterministicKey deserialize(NetworkParameters params, byte[] serializedKey, @Nullable DeterministicKey parent) {
-        return deserialize(params.network(), serializedKey, parent);
-    }
-
     /**
      * The creation time of a deterministic key is equal to that of its parent, unless this key is the root of a tree
-     * in which case the time is stored alongside the key as per normal, see {@link ECKey#creationTime()}.
+     * in which case the time is stored alongside the key as per normal, see {@link ECKey#getCreationTime()}.
      */
     @Override
-    public Optional<Instant> creationTime() {
+    public Optional<Instant> getCreationTime() {
         if (parent != null)
-            return parent.creationTime();
+            return parent.getCreationTime();
         else
-            return super.creationTime();
+            return super.getCreationTime();
     }
 
     /**
@@ -742,43 +767,34 @@ public class DeterministicKey extends ECKey {
             super.clearCreationTime();
     }
 
-    /** @deprecated use {@link #setCreationTime(Instant)} */
-    @Deprecated
-    public void setCreationTimeSeconds(long creationTimeSecs) {
-        if (creationTimeSecs > 0)
-            setCreationTime(Instant.ofEpochSecond(creationTimeSecs));
-        else if (creationTimeSecs == 0)
-            clearCreationTime();
-        else
-            throw new IllegalArgumentException("Cannot set creation time to negative value: " + creationTimeSecs);
-    }
-
     /**
      * Verifies equality of all fields but NOT the parent pointer (thus the same key derived in two separate hierarchy
      * objects will equal each other.
      */
     @Override
-    public boolean equals(Object o) {
+    public boolean equals(@Nullable Object o) {
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
         DeterministicKey other = (DeterministicKey) o;
         return super.equals(other)
                 && Arrays.equals(this.chainCode, other.chainCode)
-                && Objects.equals(this.childNumberPath, other.childNumberPath);
+                && Objects.equals(this.childNumberPath, other.childNumberPath)
+                && Objects.equals(this.depth, other.depth);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), Arrays.hashCode(chainCode), childNumberPath);
+        return Objects.hash(super.hashCode(), Arrays.hashCode(chainCode), childNumberPath, depth);
     }
 
     @Override
     public String toString() {
         final MoreObjects.ToStringHelper helper = MoreObjects.toStringHelper(this).omitNullValues();
-        helper.add("pub", ByteUtils.formatHex(pub.getEncoded()));
+        helper.add("pub", ByteUtils.formatHex(getEncoded()));
         helper.add("chainCode", ByteUtils.formatHex(chainCode));
         helper.add("path", getPathAsString());
-        Optional<Instant> creationTime = this.creationTime();
+        helper.add("depth", depth);
+        Optional<Instant> creationTime = this.getCreationTime();
         if (!creationTime.isPresent())
             helper.add("creationTimeSeconds", "unknown");
         else if (parent != null)
@@ -792,7 +808,9 @@ public class DeterministicKey extends ECKey {
 
     @Override
     public void formatKeyWithAddress(boolean includePrivateKeys, @Nullable AesKey aesKey, StringBuilder builder,
-                                     Network network, ScriptType outputScriptType, @Nullable String comment) {
+                                     Network network, @Nullable ScriptType outputScriptType, @Nullable String comment) {
+        // Even though we override a method with nullable outputScriptType, we do not accept null.
+        Objects.requireNonNull(outputScriptType);
         builder.append("  addr:").append(toAddress(outputScriptType, network).toString());
         builder.append("  hash160:").append(ByteUtils.formatHex(getPubKeyHash()));
         builder.append("  (").append(getPathAsString());
@@ -802,15 +820,5 @@ public class DeterministicKey extends ECKey {
         if (includePrivateKeys) {
             builder.append("  ").append(toStringWithPrivate(aesKey, network)).append("\n");
         }
-    }
-
-    /**
-     * @deprecated Use {@link #formatKeyWithAddress(boolean, AesKey, StringBuilder, Network, ScriptType, String)}
-     */
-    @Override
-    @Deprecated
-    public void formatKeyWithAddress(boolean includePrivateKeys, @Nullable AesKey aesKey, StringBuilder builder,
-                                     NetworkParameters params, ScriptType outputScriptType, @Nullable String comment) {
-        formatKeyWithAddress(includePrivateKeys, aesKey, builder, params.network(), outputScriptType, comment);
     }
 }

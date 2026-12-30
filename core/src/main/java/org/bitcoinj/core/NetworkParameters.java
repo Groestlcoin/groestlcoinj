@@ -17,24 +17,19 @@
 
 package org.bitcoinj.core;
 
-import org.bitcoinj.base.Address;
 import org.bitcoinj.base.BitcoinNetwork;
-import org.bitcoinj.base.Coin;
-import org.bitcoinj.base.LegacyAddress;
+import org.bitcoinj.base.Difficulty;
 import org.bitcoinj.base.Network;
 import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.crypto.DumpedPrivateKey;
 import org.bitcoinj.params.BitcoinNetworkParams;
 import org.bitcoinj.params.Networks;
-import org.bitcoinj.protocols.payments.PaymentProtocol;
-import org.bitcoinj.script.Script;
-import org.bitcoinj.store.BlockStore;
-import org.bitcoinj.store.BlockStoreException;
+import org.bitcoinj.script.ScriptExecution;
 import org.bitcoinj.base.utils.MonetaryFormat;
 import org.bitcoinj.utils.VersionTally;
 
-import javax.annotation.Nullable;
 import java.math.BigInteger;
+import java.time.Instant;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
@@ -49,31 +44,12 @@ import java.util.Objects;
  * them, you are encouraged to call the static get() methods on each specific params class directly.</p>
  */
 public abstract class NetworkParameters {
-
-    /** The string used by the payment protocol to represent the main net. */
-    @Deprecated
-    public static final String PAYMENT_PROTOCOL_ID_MAINNET = PaymentProtocol.PAYMENT_PROTOCOL_ID_MAINNET;
-    /** The string used by the payment protocol to represent the test net. */
-    @Deprecated
-    public static final String PAYMENT_PROTOCOL_ID_TESTNET = PaymentProtocol.PAYMENT_PROTOCOL_ID_TESTNET;
-    /** The string used by the payment protocol to represent signet (note that this is non-standard). */
-    @Deprecated
-    public static final String PAYMENT_PROTOCOL_ID_SIGNET = PaymentProtocol.PAYMENT_PROTOCOL_ID_SIGNET;
-    /** The string used by the payment protocol to represent unit testing (note that this is non-standard). */
-    @Deprecated
-    public static final String PAYMENT_PROTOCOL_ID_UNIT_TESTS = PaymentProtocol.PAYMENT_PROTOCOL_ID_UNIT_TESTS;
-    @Deprecated
-    public static final String PAYMENT_PROTOCOL_ID_REGTEST = PaymentProtocol.PAYMENT_PROTOCOL_ID_REGTEST;
-
     // TODO: Seed nodes should be here as well.
 
-    protected BigInteger maxTarget;
+    protected Difficulty maxTarget;
     protected int port;
     protected int packetMagic;  // Indicates message origin network and is used to seek to the next message when stream state is unknown.
-    protected int addressHeader;
-    protected int p2shHeader;
     protected int dumpedPrivateKeyHeader;
-    protected String segwitAddressHrp;
     protected int interval;
     protected int targetTimespan;
     protected int bip32HeaderP2PKHpub;
@@ -120,21 +96,7 @@ public abstract class NetworkParameters {
      * network rules in a soft-forking manner, that is, blocks that don't follow the rules are accepted but not
      * mined upon and thus will be quickly re-orged out as long as the majority are enforcing the rule.
      */
-    public static final int BIP16_ENFORCE_TIME = 1333238400;
-    
-    /**
-     * The maximum number of coins to be generated
-     * @deprecated Use {@link BitcoinNetwork#MAX_MONEY}
-     */
-    @Deprecated
-    public static final long MAX_COINS = BitcoinNetwork.MAX_MONEY.longValue();
-
-    /**
-     * The maximum money to be generated
-     * @deprecated Use {@link BitcoinNetwork#MAX_MONEY}
-     */
-    @Deprecated
-    public static final Coin MAX_MONEY = BitcoinNetwork.MAX_MONEY;
+    public static final Instant BIP16_ENFORCE_TIME = Instant.ofEpochSecond(1333238400);
 
 
     /**
@@ -146,18 +108,16 @@ public abstract class NetworkParameters {
     }
 
     /**
-     * @return Network enum for this network
+     * Return the {@link Network} type representing the same Bitcoin-like network that this {@link NetworkParameters}
+     * represents. For almost all purposes, {@link Network} or its Bitcoin-specific subtype {@link BitcoinNetwork} is
+     * preferable to using {@link NetworkParameters}/{@link BitcoinNetworkParams}. Note that the Bitcoin-specific
+     * {@link BitcoinNetworkParams} and its subclasses narrow this return type to {@link BitcoinNetwork}.
+     *
+     * @return preferred representation of network
      */
     public Network network() {
         return network;
     }
-
-    /**
-     * @return the payment protocol network id string
-     * @deprecated Use {@link PaymentProtocol#protocolIdFromParams(NetworkParameters)}
-     */
-    @Deprecated
-    public abstract String getPaymentProtocolId();
 
     @Override
     public boolean equals(Object o) {
@@ -169,18 +129,6 @@ public abstract class NetworkParameters {
     @Override
     public int hashCode() {
         return Objects.hash(getId());
-    }
-
-    /**
-     * Return network parameters for a network id
-     * @param id the network id
-     * @return the network parameters for the given string ID or NULL if not recognized
-     * @deprecated Use {@link BitcoinNetworkParams#fromID(String)}
-     */
-    @Deprecated
-    @Nullable
-    public static NetworkParameters fromID(String id) {
-        return BitcoinNetworkParams.fromID(id);
     }
 
     /**
@@ -197,45 +145,9 @@ public abstract class NetworkParameters {
                 : Networks.find(network).orElseThrow(() -> new IllegalArgumentException("Unknown network"));
     }
 
-    /**
-     * Return network parameters for a paymentProtocol ID string
-     * @param pmtProtocolId paymentProtocol ID string
-     * @return network parameters for the given string paymentProtocolID or NULL if not recognized
-     * @deprecated Use {@link PaymentProtocol#paramsFromPmtProtocolID(String)} (String)}
-     */
-    @Nullable
-    @Deprecated
-    public static NetworkParameters fromPmtProtocolID(String pmtProtocolId) {
-        return PaymentProtocol.paramsFromPmtProtocolID(pmtProtocolId);
-    }
-
-    /**
-     * Get a NetworkParameters from an Address.
-     * Addresses should not be used for storing NetworkParameters. In the future Address will
-     * be an {@code interface} that only makes a {@link Network} available.
-     * @param address An address
-     * @return network parameters
-     * @deprecated You should be using {@link Address#network()} instead
-     */
-    @Deprecated
-    public static NetworkParameters fromAddress(Address address) {
-        return address.getParameters();
-    }
-
     public int getSpendableCoinbaseDepth() {
         return spendableCoinbaseDepth;
     }
-
-    /**
-     * Throws an exception if the block's difficulty is not correct.
-     *
-     * @param storedPrev previous stored block
-     * @param next proposed block
-     * @param blockStore active BlockStore
-     * @throws VerificationException if the block's difficulty is not correct.
-     * @throws BlockStoreException if an error occurred accessing the BlockStore
-     */
-    public abstract void checkDifficultyTransitions(StoredBlock storedPrev, Block next, final BlockStore blockStore) throws VerificationException, BlockStoreException;
 
     /**
      * Validate the hash for a given block height against checkpoints
@@ -309,39 +221,11 @@ public abstract class NetworkParameters {
     }
 
     /**
-     * First byte of a base58 encoded address. See {@link LegacyAddress}.
-     * @return the header value
-     */
-    @Deprecated
-    public int getAddressHeader() {
-        return addressHeader;
-    }
-
-    /**
-     * First byte of a base58 encoded P2SH address.  P2SH addresses are defined as part of BIP0013.
-     * @return the header value
-     */
-    @Deprecated
-    public int getP2SHHeader() {
-        return p2shHeader;
-    }
-
-    /**
      * First byte of a base58 encoded dumped private key. See {@link DumpedPrivateKey}.
      * @return the header value
      */
     public int getDumpedPrivateKeyHeader() {
         return dumpedPrivateKeyHeader;
-    }
-
-    /**
-     * Human-readable part of bech32 encoded segwit address.
-     * @return the human-readable part value
-     * @deprecated Use {@link Network#segwitAddressHrp()} or {@link org.bitcoinj.base.SegwitAddress.SegwitHrp}
-     */
-    @Deprecated
-    public String getSegwitAddressHrp() {
-        return segwitAddressHrp;
     }
 
     /**
@@ -374,8 +258,14 @@ public abstract class NetworkParameters {
      * Maximum target represents the easiest allowable proof of work.
      * @return maximum target integer
      */
-    public BigInteger getMaxTarget() {
+    public Difficulty maxTarget() {
         return maxTarget;
+    }
+
+    /** @deprecated use {@link #maxTarget()} then {@link Difficulty#asInteger()} */
+    @Deprecated
+    public BigInteger getMaxTarget() {
+        return maxTarget.asInteger();
     }
 
     /**
@@ -409,41 +299,6 @@ public abstract class NetworkParameters {
     public int getBip32HeaderP2WPKHpriv() {
         return bip32HeaderP2WPKHpriv;
     }
-    /**
-     * Returns the number of coins that will be produced in total, on this
-     * network. Where not applicable, a very large number of coins is returned
-     * instead (e.g. the main coin issue for Dogecoin).
-     * @return maximum number of coins for this network
-     * @deprecated Use {@link Network#maxMoney()}
-     */
-    @Deprecated
-    public abstract Coin getMaxMoney();
-
-    /**
-     * The monetary object for this currency.
-     * @return formatting utility object
-     * @deprecated Get one another way or construct your own {@link MonetaryFormat} as needed.
-     */
-    @Deprecated
-    public abstract MonetaryFormat getMonetaryFormat();
-
-    /**
-     * Scheme part for URIs, for example "bitcoin".
-     * @return a string with the "scheme" part
-     * @deprecated Use {@link Network#uriScheme()}
-     */
-    @Deprecated
-    public abstract String getUriScheme();
-
-    /**
-     * Returns whether this network has a maximum number of coins (finite supply) or
-     * not. Always returns true for Bitcoin, but exists to be overridden for other
-     * networks.
-     * @return true if network has a fixed maximum number of coins
-     * @deprecated Use {@link Network#hasMaxMoney()}
-     */
-    @Deprecated
-    public abstract boolean hasMaxMoney();
 
     /**
      * Return the default serializer for this network. This is a shared serializer.
@@ -538,28 +393,20 @@ public abstract class NetworkParameters {
      * tests should be a safe subset if block height is unknown.
      * @return the flags
      */
-    public EnumSet<Script.VerifyFlag> getTransactionVerificationFlags(final Block block,
-            final Transaction transaction, final VersionTally tally, final Integer height) {
-        final EnumSet<Script.VerifyFlag> verifyFlags = EnumSet.noneOf(Script.VerifyFlag.class);
-        if (block.getTimeSeconds() >= NetworkParameters.BIP16_ENFORCE_TIME)
-            verifyFlags.add(Script.VerifyFlag.P2SH);
+    public EnumSet<ScriptExecution.VerifyFlag> getTransactionVerificationFlags(final Block block,
+                                                                               final Transaction transaction, final VersionTally tally, final Integer height) {
+        final EnumSet<ScriptExecution.VerifyFlag> verifyFlags = EnumSet.noneOf(ScriptExecution.VerifyFlag.class);
+        if (!block.time().isBefore(NetworkParameters.BIP16_ENFORCE_TIME))
+            verifyFlags.add(ScriptExecution.VerifyFlag.P2SH);
 
         // Start enforcing CHECKLOCKTIMEVERIFY, (BIP65) for block.nVersion=4
         // blocks, when 75% of the network has upgraded:
         Integer aboveBIP65 = tally.getCountAtOrAbove(Block.BLOCK_VERSION_BIP65);
-        if (aboveBIP65 != null && block.getVersion() >= Block.BLOCK_VERSION_BIP65 &&
-            tally.getCountAtOrAbove(Block.BLOCK_VERSION_BIP65) > this.getMajorityEnforceBlockUpgrade()) {
-            verifyFlags.add(Script.VerifyFlag.CHECKLOCKTIMEVERIFY);
+        if (aboveBIP65 != null && block.version() >= Block.BLOCK_VERSION_BIP65 &&
+            aboveBIP65 > this.getMajorityEnforceBlockUpgrade()) {
+            verifyFlags.add(ScriptExecution.VerifyFlag.CHECKLOCKTIMEVERIFY);
         }
 
         return verifyFlags;
-    }
-
-    /**
-     * @deprecated  use {@link ProtocolVersion#intValue()}
-     */
-    @Deprecated
-    public int getProtocolVersionNum(final ProtocolVersion version) {
-        return version.intValue();
     }
 }

@@ -17,80 +17,69 @@
 
 package org.bitcoinj.wallettool;
 
-import org.bitcoinj.base.BitcoinNetwork;
-import org.bitcoinj.base.Network;
-import org.bitcoinj.base.Sha256Hash;
-import org.bitcoinj.base.internal.TimeUtils;
-import org.bitcoinj.crypto.AesKey;
-import org.bitcoinj.base.internal.ByteUtils;
-import org.bitcoinj.core.TransactionOutput;
-import org.bitcoinj.crypto.*;
-import org.bitcoinj.protocols.payments.PaymentProtocol;
-import org.bitcoinj.protocols.payments.PaymentProtocolException;
-import org.bitcoinj.protocols.payments.PaymentSession;
-import org.bitcoinj.base.ScriptType;
-import org.bitcoinj.script.ScriptException;
-import org.bitcoinj.store.*;
-import org.bitcoinj.uri.BitcoinURI;
-import org.bitcoinj.uri.BitcoinURIParseException;
-import org.bitcoinj.utils.BriefLogFormatter;
-import org.bitcoinj.wallet.CoinSelection;
-import org.bitcoinj.wallet.CoinSelector;
-import org.bitcoinj.wallet.DeterministicKeyChain;
-import org.bitcoinj.wallet.DeterministicSeed;
-
-import com.google.common.io.Resources;
 import com.google.protobuf.ByteString;
-
-import org.bitcoinj.core.AbstractBlockChain;
 import org.bitcoinj.base.Address;
-import org.bitcoinj.base.exceptions.AddressFormatException;
 import org.bitcoinj.base.Base58;
+import org.bitcoinj.base.BitcoinNetwork;
+import org.bitcoinj.base.Coin;
+import org.bitcoinj.base.LegacyAddress;
+import org.bitcoinj.base.Network;
+import org.bitcoinj.base.ScriptType;
+import org.bitcoinj.base.Sha256Hash;
+import org.bitcoinj.base.exceptions.AddressFormatException;
+import org.bitcoinj.base.internal.ByteUtils;
+import org.bitcoinj.base.internal.TimeUtils;
+import org.bitcoinj.core.AbstractBlockChain;
 import org.bitcoinj.core.BlockChain;
 import org.bitcoinj.core.CheckpointManager;
-import org.bitcoinj.base.Coin;
 import org.bitcoinj.core.Context;
-import org.bitcoinj.crypto.DumpedPrivateKey;
-import org.bitcoinj.crypto.ECKey;
-import org.bitcoinj.core.FullPrunedBlockChain;
 import org.bitcoinj.core.InsufficientMoneyException;
-import org.bitcoinj.base.LegacyAddress;
 import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.Peer;
 import org.bitcoinj.core.PeerAddress;
 import org.bitcoinj.core.PeerGroup;
 import org.bitcoinj.core.StoredBlock;
 import org.bitcoinj.core.Transaction;
-import org.bitcoinj.core.TransactionBroadcast;
 import org.bitcoinj.core.VerificationException;
 import org.bitcoinj.core.listeners.DownloadProgressTracker;
+import org.bitcoinj.crypto.AesKey;
+import org.bitcoinj.crypto.DumpedPrivateKey;
+import org.bitcoinj.crypto.ECKey;
+import org.bitcoinj.crypto.KeyCrypterException;
+import org.bitcoinj.crypto.MnemonicCode;
+import org.bitcoinj.crypto.MnemonicException;
+import org.bitcoinj.protobuf.wallet.Protos;
+import org.bitcoinj.script.ScriptException;
+import org.bitcoinj.store.BlockStore;
+import org.bitcoinj.store.BlockStoreException;
+import org.bitcoinj.store.SPVBlockStore;
+import org.bitcoinj.utils.BriefLogFormatter;
+import org.bitcoinj.wallet.CoinSelector;
+import org.bitcoinj.wallet.DeterministicKeyChain;
+import org.bitcoinj.wallet.DeterministicSeed;
 import org.bitcoinj.wallet.KeyChainGroupStructure;
-import org.bitcoinj.wallet.Protos;
 import org.bitcoinj.wallet.SendRequest;
 import org.bitcoinj.wallet.UnreadableWalletException;
 import org.bitcoinj.wallet.Wallet;
-import org.bitcoinj.wallet.WalletProtobufSerializer;
 import org.bitcoinj.wallet.Wallet.BalanceType;
+import org.bitcoinj.wallet.WalletProtobufSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import picocli.CommandLine;
 
-import javax.annotation.Nullable;
-import java.io.*;
+import org.jspecify.annotations.Nullable;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
-import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.text.ParseException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -142,10 +131,6 @@ public class WalletTool implements Callable<Integer> {
             "                       The output destination can also be a native segwit address.%n" +
             "                       If the output destination starts with 04 and is 65 or 33 bytes long it will be treated as a public key instead of an address and the send will use%n" +
             "                       <key> CHECKSIG as the script.%n" +
-            "                       If --payment-request is specified, a transaction will be created using the provided payment request. A payment request can be a local file, a bitcoin uri, or url to download the payment request, e.g.:%n" +
-            "                         --payment-request=/path/to/my.bitcoinpaymentrequest%n" +
-            "                         --payment-request=bitcoin:?r=http://merchant.com/pay.php?123%n" +
-            "                         --payment-request=http://merchant.com/pay.php?123%n" +
             "                       Other options include:%n" +
             "                         --fee-per-vkb or --fee-sat-per-vbyte sets the network fee, see below%n" +
             "                         --select-addr or --select-output to select specific outputs%n" +
@@ -155,7 +140,7 @@ public class WalletTool implements Callable<Integer> {
             "                         --no-pki disables pki verification for payment requests.%n" +
             "  encrypt              Requires --password and uses it to encrypt the wallet in place.%n" +
             "  decrypt              Requires --password and uses it to decrypt the wallet in place.%n" +
-            "  upgrade              Upgrade basic or deterministic wallets to deterministic wallets of the given script type.%n" +
+            "  upgrade              Upgrade deterministic wallets to the given script type.%n" +
             "                       If --output-script-type is present, use that as the upgrade target.%n" +
             "  rotate               Takes --date and sets that as the key rotation time. Any coins controlled by keys or HD chains created before this date will be re-spent to a key (from an HD tree) that was created after it.%n" +
             "                       If --date is missing, the current time is assumed. If the time covers all keys, a new HD tree%n" +
@@ -164,7 +149,7 @@ public class WalletTool implements Callable<Integer> {
             "                       If --date is specified, that's the creation date.%n" +
             "                       If --unixtime is specified, that's the creation time and it overrides --date.%n" +
             "                       If you omit both options, the creation time is being cleared (set to 0).%n")
-    private String actionStr;
+    @Nullable private String actionStr;
     @CommandLine.Option(names = "--net", description = "Which network to connect to. Valid values: ${COMPLETION-CANDIDATES}. Default: ${DEFAULT-VALUE}")
     private BitcoinNetwork net = BitcoinNetwork.MAINNET;
     @CommandLine.Option(names = "--debuglog", description = "Enables logging from the core library.")
@@ -172,51 +157,51 @@ public class WalletTool implements Callable<Integer> {
     @CommandLine.Option(names = "--force", description = "Overrides any safety checks on the requested action.")
     private boolean force = false;
     @CommandLine.Option(names = "--wallet", description = "Specifies what wallet file to load and save.")
-    private File walletFile = null;
+    @Nullable private File walletFile = null;
     @CommandLine.Option(names = "--seed", description = "Specifies either a mnemonic code or hex/base58 raw seed bytes.")
-    private String seedStr = null;
+    @Nullable private String seedStr = null;
     @CommandLine.Option(names = "--watchkey", description = "Describes a watching wallet using the specified base58 xpub.")
-    private String watchKeyStr = null;
+    @Nullable private String watchKeyStr = null;
     @CommandLine.Option(names = "--output-script-type", description = "Provide an output script type to any action that requires one. Valid values: P2PKH, P2WPKH. Default: ${DEFAULT-VALUE}")
     private ScriptType outputScriptType = ScriptType.P2PKH;
     @CommandLine.Option(names = "--date", description = "Provide a date in form YYYY-MM-DD to any action that requires one.")
-    private LocalDate date = null;
+    @Nullable private LocalDate date = null;
     @CommandLine.Option(names = "--unixtime", description = "Provide a date in seconds since epoch.")
-    private Long unixtime = null;
+    @Nullable private Long unixtime = null;
     @CommandLine.Option(names = "--waitfor", description = "You can wait for the condition specified by the --waitfor flag to become true. Transactions and new blocks will be processed during this time. When the waited for condition is met, the tx/block hash will be printed. Waiting occurs after the --action is performed, if any is specified. Valid values:%n" +
             "EVER       Never quit.%n" +
             "WALLET_TX  Any transaction that sends coins to or from the wallet.%n" +
             "BLOCK      A new block that builds on the best chain.%n" +
             "BALANCE    Waits until the wallets balance meets the --condition.")
-    private WaitForEnum waitFor = null;
-    @CommandLine.Option(names = "--mode", description = "Whether to do full verification of the chain or just light mode. Valid values: ${COMPLETION-CANDIDATES}. Default: ${DEFAULT-VALUE}")
-    private ValidationMode mode = ValidationMode.SPV;
+    @Nullable private WaitForEnum waitFor = null;
+    @CommandLine.Option(names = "--filter", description = "Use filter when synching the chain. Valid values: ${COMPLETION-CANDIDATES}. Default: ${DEFAULT-VALUE}")
+    private Filter filter = Filter.SERVER;
     @CommandLine.Option(names = "--chain", description = "Specifies the name of the file that stores the block chain.")
-    private File chainFile = null;
+    @Nullable private File chainFile = null;
     @CommandLine.Option(names = "--pubkey", description = "Specifies a hex/base58 encoded non-compressed public key.")
-    private String pubKeyStr;
+    @Nullable private String pubKeyStr;
     @CommandLine.Option(names = "--privkey", description = "Specifies a WIF-, hex- or base58-encoded private key.")
-    private String privKeyStr;
-    @CommandLine.Option(names = "--addr", description ="Specifies a Bitcoin address, either segwit or legacy.")
-    private String addrStr;
+    @Nullable private String privKeyStr;
+    @CommandLine.Option(names = "--addr", description = "Specifies a Bitcoin address, either segwit or legacy.")
+    @Nullable private String addrStr;
     @CommandLine.Option(names = "--peers", description = "Comma separated IP addresses/domain names for connections instead of peer discovery.")
-    private String peersStr;
+    @Nullable private String peersStr;
     @CommandLine.Option(names = "--xpubkeys", description = "Specifies external public keys.")
-    private String xpubKeysStr;
+    @Nullable private String xpubKeysStr;
     @CommandLine.Option(names = "--select-addr", description = "When sending, only pick coins from this address.")
-    private String selectAddrStr;
+    @Nullable private String selectAddrStr;
     @CommandLine.Option(names = "--select-output", description = "When sending, only pick coins from this output.")
-    private String selectOutputStr;
+    @Nullable private String selectOutputStr;
     @CommandLine.Option(names = "--output", description = "Creates an output with the specified amount, separated by a colon. The special amount ALL is used to use the entire balance.")
-    private List<String> outputsStr;
+    @Nullable private List<String> outputsStr;
     @CommandLine.Option(names = "--fee-per-vkb", description = "Sets the network fee in Bitcoin per kilobyte when sending, e.g. --fee-per-vkb=0.0005")
-    private String feePerVkbStr;
+    @Nullable private String feePerVkbStr;
     @CommandLine.Option(names = "--fee-sat-per-vbyte", description = "Sets the network fee in satoshi per byte when sending, e.g. --fee-sat-per-vbyte=50")
-    private String feeSatPerVbyteStr;
+    @Nullable private String feeSatPerVbyteStr;
     @CommandLine.Option(names = "--condition", description = "Allows you to specify a numeric condition for other commands. The format is one of the following operators = < > <= >= immediately followed by a number.%nExamples: --condition=\">5.10\" or --condition=\"<=1\"")
-    private String conditionStr = null;
+    @Nullable private String conditionStr = null;
     @CommandLine.Option(names = "--locktime", description = "Specifies a lock-time either by date or by block number.")
-    private String lockTimeStr;
+    @Nullable private String lockTimeStr;
     @CommandLine.Option(names = "--allow-unconfirmed", description = "Lets you create spends of pending non-change outputs.")
     private boolean allowUnconfirmed = false;
     @CommandLine.Option(names = "--offline", description = "If specified when sending, don't try and connect, just write the tx to the wallet.")
@@ -224,9 +209,7 @@ public class WalletTool implements Callable<Integer> {
     @CommandLine.Option(names = "--ignore-mandatory-extensions", description = "If a wallet has unknown required extensions that would otherwise cause load failures, this overrides that.")
     private boolean ignoreMandatoryExtensions = false;
     @CommandLine.Option(names = "--password", description = "For an encrypted wallet, the password is provided here.")
-    private String password = null;
-    @CommandLine.Option(names = "--payment-request", description = "Specifies a payment request either by name of a local file, a bitcoin uri, or url to download the payment request.")
-    private String paymentRequestLocationStr;
+    @Nullable private String password = null;
     @CommandLine.Option(names = "--no-pki", description = "Disables pki verification for payment requests.")
     private boolean noPki = false;
     @CommandLine.Option(names = "--dump-privkeys", description = "Private keys and seed are printed.")
@@ -238,18 +221,18 @@ public class WalletTool implements Callable<Integer> {
 
     private static final Logger log = LoggerFactory.getLogger(WalletTool.class);
 
-    private static NetworkParameters params;
-    private static BlockStore store;
-    private static AbstractBlockChain chain;
-    private static PeerGroup peerGroup;
-    private static Wallet wallet;
-    private static org.bitcoin.protocols.payments.Protos.PaymentRequest paymentRequest;
+    @Nullable private static NetworkParameters params;
+    @Nullable private static BlockStore store;
+    @Nullable private static AbstractBlockChain chain;
+    @Nullable private static PeerGroup peerGroup;
+    @Nullable private static Wallet wallet;
 
     public static class Condition {
         public enum Type {
             // Less than, greater than, less than or equal, greater than or equal.
             EQUAL, LT, GT, LTE, GTE
         }
+
         Type type;
         String value;
 
@@ -327,9 +310,9 @@ public class WalletTool implements Callable<Integer> {
         BALANCE
     }
 
-    public enum ValidationMode {
-        FULL,
-        SPV
+    public enum Filter {
+        NONE,
+        SERVER, // bloom filter
     }
 
     public static void main(String[] args) {
@@ -339,11 +322,6 @@ public class WalletTool implements Callable<Integer> {
 
     @Override
     public Integer call() throws IOException, BlockStoreException {
-        if (help) {
-            System.out.println(Resources.toString(WalletTool.class.getResource("wallet-tool-help.txt"), StandardCharsets.UTF_8));
-            return 0;
-        }
-
         ActionEnum action;
         try {
             action = ActionEnum.valueOf(actionStr.toUpperCase().replace("-", "_"));
@@ -417,23 +395,22 @@ public class WalletTool implements Callable<Integer> {
             case RESET: reset(); break;
             case SYNC: syncChain(); break;
             case SEND:
-                if (paymentRequestLocationStr != null && outputsStr != null) {
-                    System.err.println("--payment-request and --output cannot be used together.");
-                    return 1;
-                } else if (feePerVkbStr != null && feeSatPerVbyteStr != null) {
+                if (feePerVkbStr != null && feeSatPerVbyteStr != null) {
                     System.err.println("--fee-per-kb and --fee-sat-per-byte cannot be used together.");
                     return 1;
                 } else if (outputsStr != null) {
-                    Coin feePerVkb = null;
+                    Coin feePerVkb;
                     if (feePerVkbStr != null)
                         feePerVkb = parseCoin(feePerVkbStr);
-                    if (feeSatPerVbyteStr != null)
+                    else if (feeSatPerVbyteStr != null)
                         feePerVkb = Coin.valueOf(Long.parseLong(feeSatPerVbyteStr) * 1000);
+                    else
+                        feePerVkb = null;
                     if (selectAddrStr != null && selectOutputStr != null) {
                         System.err.println("--select-addr and --select-output cannot be used together.");
                         return 1;
                     }
-                    CoinSelector coinSelector = null;
+                    CoinSelector coinSelector;
                     if (selectAddrStr != null) {
                         Address selectAddr;
                         try {
@@ -443,40 +420,26 @@ public class WalletTool implements Callable<Integer> {
                             return 1;
                         }
                         final Address validSelectAddr = selectAddr;
-                        coinSelector = (target, candidates) -> {
-                            List<TransactionOutput> gathered = new LinkedList<TransactionOutput>();
-                            for (TransactionOutput candidate : candidates) {
-                                try {
-                                    Address candidateAddr = candidate.getScriptPubKey().getToAddress(net);
-                                    if (validSelectAddr.equals(candidateAddr))
-                                        gathered.add(candidate);
-                                } catch (ScriptException x) {
-                                    // swallow
-                                }
+                        coinSelector = CoinSelector.fromPredicate(candidate -> {
+                            try {
+                                return candidate.getScriptPubKey().getToAddress(net).equals(validSelectAddr);
+                            } catch (ScriptException x) {
+                                return false;
                             }
-                            return new CoinSelection(gathered);
-                        };
-                    }
-                    if (selectOutputStr != null) {
+                        });
+                    } else if (selectOutputStr != null) {
                         String[] parts = selectOutputStr.split(":", 2);
                         Sha256Hash selectTransactionHash = Sha256Hash.wrap(parts[0]);
                         int selectIndex = Integer.parseInt(parts[1]);
-                        coinSelector = (target, candidates) -> {
-                            List<TransactionOutput> gathered = new LinkedList<TransactionOutput>();
-                            for (TransactionOutput candidate : candidates) {
-                                int candicateIndex = candidate.getIndex();
-                                final Sha256Hash candidateTransactionHash = candidate.getParentTransactionHash();
-                                if (selectIndex == candicateIndex && selectTransactionHash.equals(candidateTransactionHash))
-                                    gathered.add(candidate);
-                            }
-                            return new CoinSelection(gathered);
-                        };
+                        coinSelector = CoinSelector.fromPredicate(candidate ->
+                             candidate.getIndex() == selectIndex && candidate.getParentTransactionHash().equals(selectTransactionHash)
+                        );
+                    } else {
+                        coinSelector = null;
                     }
                     send(coinSelector, outputsStr, feePerVkb, lockTimeStr, allowUnconfirmed);
-                } else if (paymentRequestLocationStr != null) {
-                    sendPaymentRequest(paymentRequestLocationStr, !noPki);
                 } else {
-                    System.err.println("You must specify a --payment-request or at least one --output=addr:value.");
+                    System.err.println("You must specify at least one --output=addr:value.");
                     return 1;
                 }
                 break;
@@ -545,11 +508,13 @@ public class WalletTool implements Callable<Integer> {
 
     private void upgrade() {
         DeterministicKeyChain activeKeyChain = wallet.getActiveKeyChain();
-        ScriptType currentOutputScriptType = activeKeyChain != null ? activeKeyChain.getOutputScriptType() : null;
+        if (activeKeyChain == null) {
+            System.err.println("Basic keychains cannot be upgraded.");
+            return;
+        }
+        ScriptType currentOutputScriptType = activeKeyChain.getOutputScriptType();
         if (!wallet.isDeterministicUpgradeRequired(outputScriptType)) {
-            System.err
-                    .println("No upgrade from " + (currentOutputScriptType != null ? currentOutputScriptType : "basic")
-                            + " to " + outputScriptType);
+            System.err.println("No upgrade from " + currentOutputScriptType + " to " + outputScriptType);
             return;
         }
         AesKey aesKey = null;
@@ -559,8 +524,7 @@ public class WalletTool implements Callable<Integer> {
                 return;
         }
         wallet.upgradeToDeterministic(outputScriptType, aesKey);
-        System.out.println("Upgraded from " + (currentOutputScriptType != null ? currentOutputScriptType : "basic")
-                + " to " + outputScriptType);
+        System.out.println("Upgraded from " + currentOutputScriptType + " to " + outputScriptType);
     }
 
     private void rotate() throws BlockStoreException {
@@ -569,7 +533,7 @@ public class WalletTool implements Callable<Integer> {
         // Set a key rotation time and possibly broadcast the resulting maintenance transactions.
         Instant rotationTime = TimeUtils.currentTime();
         if (date != null) {
-            rotationTime = Instant.from(date);
+            rotationTime = date.atStartOfDay(ZoneId.systemDefault()).toInstant();
         } else if (unixtime != null) {
             rotationTime = Instant.ofEpochSecond(unixtime);
         }
@@ -683,7 +647,7 @@ public class WalletTool implements Callable<Integer> {
             if (lockTimeStr != null) {
                 tx.setLockTime(parseLockTimeStr(lockTimeStr));
                 // For lock times to take effect, at least one output must have a non-final sequence number.
-                tx.getInput(0).setSequenceNumber(0);
+                tx.replaceInput(0, tx.getInput(0).withSequence(0));
                 // And because we modified the transaction after it was completed, we must re-sign the inputs.
                 wallet.signTransaction(req);
             }
@@ -783,143 +747,10 @@ public class WalletTool implements Callable<Integer> {
         return Long.parseLong(lockTimeStr);
     }
 
-    private void sendPaymentRequest(String location, boolean verifyPki) {
-        if (location.startsWith("http") || location.startsWith("bitcoin")) {
-            try {
-                CompletableFuture<PaymentSession> future;
-                if (location.startsWith("http")) {
-                    future = PaymentSession.createFromUrl(location, verifyPki);
-                } else {
-                    BitcoinURI paymentRequestURI = BitcoinURI.of(location);
-                    future = PaymentSession.createFromBitcoinUri(paymentRequestURI, verifyPki);
-                }
-                PaymentSession session = future.get();
-                if (session != null) {
-                    send(session);
-                } else {
-                    System.err.println("Server returned null session");
-                    System.exit(1);
-                }
-            } catch (PaymentProtocolException e) {
-                System.err.println("Error creating payment session " + e.getMessage());
-                System.exit(1);
-            } catch (BitcoinURIParseException e) {
-                System.err.println("Invalid  groestlcoin uri: " + e.getMessage());
-                System.exit(1);
-            } catch (InterruptedException e) {
-                // Ignore.
-            } catch (ExecutionException e) {
-                throw new RuntimeException(e);
-            }
-        } else {
-            // Try to open the payment request as a file.
-            FileInputStream stream = null;
-            try {
-                File paymentRequestFile = new File(location);
-                stream = new FileInputStream(paymentRequestFile);
-            } catch (Exception e) {
-                System.err.println("Failed to open file: " + e.getMessage());
-                System.exit(1);
-            }
-            try {
-                paymentRequest = org.bitcoin.protocols.payments.Protos.PaymentRequest.newBuilder().mergeFrom(stream).build();
-            } catch(IOException e) {
-                System.err.println("Failed to parse payment request from file " + e.getMessage());
-                System.exit(1);
-            }
-            PaymentSession session = null;
-            try {
-                session = new PaymentSession(paymentRequest, verifyPki);
-            } catch (PaymentProtocolException e) {
-                System.err.println("Error creating payment session " + e.getMessage());
-                System.exit(1);
-            }
-            send(session);
-        }
-    }
-
-    private void send(PaymentSession session) {
-        System.out.println("Payment Request");
-        System.out.println("Coin: " + session.getValue().toFriendlyString());
-        System.out.println("Date: " + session.time());
-        System.out.println("Memo: " + session.getMemo());
-        if (session.pkiVerificationData != null) {
-            System.out.println("Pki-Verified Name: " + session.pkiVerificationData.displayName);
-            System.out.println("PKI data verified by: " + session.pkiVerificationData.rootAuthorityName);
-        }
-        final SendRequest req = session.getSendRequest();
-        if (password != null) {
-            req.aesKey = passwordToKey(true);
-            if (req.aesKey == null)
-                return;   // Error message already printed.
-        }
-
-        // Complete the transaction
-        try {
-            wallet.completeTx(req);  // may throw InsufficientMoneyException.
-        } catch (InsufficientMoneyException e) {
-            System.err.println("Insufficient funds: have " + wallet.getBalance().toFriendlyString());
-            System.exit(1);
-        }
-        if (offline) {
-            wallet.commitTx(req.tx);
-            return;
-        }
-
-        // Setup network communication (but not PeerGroup)
-        try {
-            setup();
-        } catch (BlockStoreException e) {
-            System.err.println("BlockStoreException: " + e.getMessage());
-            System.exit(1);
-        }
-
-        // Send the payment
-        try {
-            // No refund address specified, no user-specified memo field.
-            PaymentProtocol.Ack ack = session.sendPayment(Collections.singletonList(req.tx), null, null).get();
-            wallet.commitTx(req.tx);
-            System.out.println("Memo from server: " + ack.getMemo());
-        } catch (ExecutionException e) {
-            try {
-                throw e.getCause();
-            } catch (PaymentProtocolException.InvalidPaymentRequestURL e1) {
-                System.out.println("Missing/Invalid Payment Request URL, broadcasting transaction with PeerGroup");
-                broadcastPayment(req);
-            } catch (PaymentProtocolException e1) {
-                System.err.println("Failed to send payment " + e.getMessage());
-                System.exit(1);
-            } catch (IOException e1) {
-                System.err.println("Invalid payment " + e.getMessage());
-                System.exit(1);
-            } catch (Throwable t) {
-                System.err.println("Unexpected error " + e.getMessage());
-                System.exit(1);
-            }
-        } catch (VerificationException e) {
-            System.err.println("Failed to send payment " + e.getMessage());
-            System.exit(1);
-        } catch (InterruptedException e) {
-            System.err.println("Interrupted: " + e.getMessage());
-            System.exit(1);
-        }
-    }
-
-    private void broadcastPayment(SendRequest req) {
-        peerGroup.start();
-        TransactionBroadcast broadcast = peerGroup.broadcastTransaction(req.tx);
-        try {
-            // Wait for broadcast to be sent
-            broadcast.awaitRelayed().get();
-        } catch (InterruptedException | ExecutionException e) {
-            System.err.println("Failed to broadcast payment " + e.getMessage());
-            System.exit(1);
-        }
-    }
-
     /**
      * Wait for a condition to be satisfied
-     * @param waitFor condition type to wait for
+     *
+     * @param waitFor   condition type to wait for
      * @param condition balance condition to wait for
      * @return A (future) human-readable message (txId, block hash, or balance) to display when wait is complete
      */
@@ -931,7 +762,7 @@ public class WalletTool implements Callable<Integer> {
 
             case WALLET_TX:
                 // Future will complete with a transaction ID string
-                Consumer<Transaction> txListener = tx ->  future.complete(tx.getTxId().toString());
+                Consumer<Transaction> txListener = tx -> future.complete(tx.getTxId().toString());
                 // Both listeners run in a peer thread
                 wallet.addCoinsReceivedEventListener((wallet, tx, prevBalance, newBalance) -> txListener.accept(tx));
                 wallet.addCoinsSentEventListener((wallet, tx, prevBalance, newBalance) -> txListener.accept(tx));
@@ -986,24 +817,19 @@ public class WalletTool implements Callable<Integer> {
             System.out.println("Chain file is missing so resetting the wallet.");
             reset();
         }
-        if (mode == ValidationMode.SPV) {
-            store = new SPVBlockStore(params, chainFile);
-            if (reset) {
-                try {
-                    CheckpointManager.checkpoint(params, CheckpointManager.openStream(params), store,
-                            wallet.earliestKeyCreationTime());
-                    StoredBlock head = store.getChainHead();
-                    System.out.println("Skipped to checkpoint " + head.getHeight() + " at "
-                            + TimeUtils.dateTimeFormat(head.getHeader().time()));
-                } catch (IOException x) {
-                    System.out.println("Could not load checkpoints: " + x.getMessage());
-                }
+        store = new SPVBlockStore(params, chainFile);
+        if (reset) {
+            try {
+                CheckpointManager.checkpoint(params, CheckpointManager.openStream(params), store,
+                        wallet.earliestKeyCreationTime());
+                StoredBlock head = store.getChainHead();
+                System.out.println("Skipped to checkpoint " + head.getHeight() + " at "
+                        + TimeUtils.dateTimeFormat(head.getHeader().time()));
+            } catch (IOException x) {
+                System.out.println("Could not load checkpoints: " + x.getMessage());
             }
-            chain = new BlockChain(net, wallet, store);
-        } else if (mode == ValidationMode.FULL) {
-            store = new MemoryFullPrunedBlockStore(params, 5000);
-            chain = new FullPrunedBlockChain(params, wallet, (FullPrunedBlockStore) store);
         }
+        chain = new BlockChain(net, wallet, store);
         // This will ensure the wallet is saved when it changes.
         wallet.autosaveToFile(walletFile, Duration.ofSeconds(5), null);
         if (peerGroup == null) {
@@ -1011,16 +837,17 @@ public class WalletTool implements Callable<Integer> {
         }
         peerGroup.setUserAgent("WalletTool", "1.0");
         if (net == BitcoinNetwork.REGTEST) {
-            peerGroup.addAddress(PeerAddress.localhost(params));
+            peerGroup.addAddress(PeerAddress.localhost(net));
             peerGroup.setMinBroadcastConnections(1);
             peerGroup.setMaxConnections(1);
         }
         peerGroup.addWallet(wallet);
+        peerGroup.setBloomFilteringEnabled(filter == Filter.SERVER);
         if (peersStr != null) {
             String[] peerAddrs = peersStr.split(",");
             for (String peer : peerAddrs) {
                 try {
-                    peerGroup.addAddress(PeerAddress.simple(InetAddress.getByName(peer), params.getPort()));
+                    peerGroup.addAddress(PeerAddress.simple(InetAddress.getByName(peer), net));
                 } catch (UnknownHostException e) {
                     System.err.println("Could not understand peer domain name/IP address: " + peer + ": " + e.getMessage());
                     System.exit(1);
@@ -1262,13 +1089,13 @@ public class WalletTool implements Callable<Integer> {
                 final AesKey aesKey = passwordToKey(true);
                 if (aesKey == null)
                     return; // Error message already printed.
-                printWallet( aesKey);
+                printWallet(aesKey);
             } else {
                 System.err.println("Can't dump privkeys, wallet is encrypted.");
                 return;
             }
         } else {
-            printWallet( null);
+            printWallet(null);
         }
     }
 

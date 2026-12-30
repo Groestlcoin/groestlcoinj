@@ -33,21 +33,20 @@ import org.bitcoinj.script.Script;
 import org.bitcoinj.script.ScriptBuilder;
 import org.bitcoinj.script.ScriptError;
 import org.bitcoinj.script.ScriptException;
+import org.bitcoinj.script.ScriptExecution;
 import org.bitcoinj.testing.FakeTxBuilder;
 import org.bitcoinj.wallet.Wallet;
 import org.easymock.EasyMock;
 import org.junit.Before;
 import org.junit.Test;
 
-import java.io.IOException;
-import java.io.OutputStream;
 import java.math.BigInteger;
+import java.nio.Buffer;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.Iterator;
 import java.util.List;
 import java.util.SortedSet;
@@ -60,6 +59,8 @@ import java.util.stream.Stream;
 
 import org.bitcoinj.base.internal.ByteUtils;
 import static org.bitcoinj.base.internal.ByteUtils.writeInt32LE;
+import static org.bitcoinj.base.internal.Preconditions.checkState;
+import static org.bitcoinj.core.ProtocolVersion.WITNESS_VERSION;
 import static org.easymock.EasyMock.createMock;
 import static org.easymock.EasyMock.replay;
 import static org.junit.Assert.assertEquals;
@@ -67,7 +68,6 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
 
 /**
  * Just check the Transaction.verify() method. Most methods that have complicated logic in Transaction are tested
@@ -77,7 +77,7 @@ import static org.junit.Assert.fail;
  */
 public class TransactionTest {
     private static final NetworkParameters TESTNET = TestNet3Params.get();
-    private static final Address ADDRESS = new ECKey().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
+    private static final Address ADDRESS = ECKey.random().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
 
     @Before
     public void setUp() {
@@ -101,7 +101,7 @@ public class TransactionTest {
     @Test(expected = VerificationException.LargerThanMaxBlockSize.class)
     public void tooHuge() {
         Transaction tx = FakeTxBuilder.createFakeTx(TESTNET.network());
-        tx.getInput(0).setScriptBytes(new byte[Block.MAX_BLOCK_SIZE]);
+        tx.replaceInput(0, tx.getInput(0).withScriptBytes(new byte[Block.MAX_BLOCK_SIZE]));
         Transaction.verify(TESTNET.network(), tx);
     }
 
@@ -109,7 +109,7 @@ public class TransactionTest {
     public void duplicateOutPoint() {
         Transaction tx = FakeTxBuilder.createFakeTx(TESTNET.network());
         TransactionInput input = tx.getInput(0);
-        input.setScriptBytes(new byte[1]);
+        input = input.withScriptBytes(new byte[1]);
         tx.addInput(input);
         Transaction.verify(TESTNET.network(), tx);
     }
@@ -117,7 +117,7 @@ public class TransactionTest {
     @Test(expected = VerificationException.NegativeValueOutput.class)
     public void negativeOutput() {
         Transaction tx = FakeTxBuilder.createFakeTx(TESTNET.network());
-        tx.getOutput(0).setValue(Coin.NEGATIVE_SATOSHI);
+        tx.replaceOutput(0, tx.getOutput(0).withValue(Coin.NEGATIVE_SATOSHI));
         Transaction.verify(TESTNET.network(), tx);
     }
 
@@ -125,7 +125,7 @@ public class TransactionTest {
     public void exceedsMaxMoney2() {
         Transaction tx = FakeTxBuilder.createFakeTx(TESTNET.network());
         Coin half = BitcoinNetwork.MAX_MONEY.divide(2).add(Coin.SATOSHI);
-        tx.getOutput(0).setValue(half);
+        tx.replaceOutput(0, tx.getOutput(0).withValue(half));
         tx.addOutput(half, ADDRESS);
         Transaction.verify(TESTNET.network(), tx);
     }
@@ -177,14 +177,14 @@ public class TransactionTest {
 
         // add fake transaction input
         TransactionInput input = new TransactionInput(null, ScriptBuilder.createEmpty().program(),
-                new TransactionOutPoint(0, Sha256Hash.ZERO_HASH));
+                TransactionOutPoint.of(Sha256Hash.ZERO_HASH, 0));
         tx.addInput(input);
-        length += input.getMessageSize();
+        length += input.messageSize();
 
         // add fake transaction output
         TransactionOutput output = new TransactionOutput(null, Coin.COIN, ADDRESS);
         tx.addOutput(output);
-        length += output.getMessageSize();
+        length += output.messageSize();
 
         // message size has now grown
         assertEquals(length, tx.messageSize());
@@ -207,21 +207,21 @@ public class TransactionTest {
 
     @Test
     public void addSignedInput_P2PKH() {
-        final Address toAddr = new ECKey().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
+        final Address toAddr = ECKey.random().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
         final Sha256Hash utxo_id = Sha256Hash.wrap("81b4c832d70cb56ff957589752eb4125a4cab78a25a8fc52d6a09e5bd4404d48");
         final Coin inAmount = Coin.ofSat(91234);
         final Coin outAmount = Coin.ofSat(91234);
 
-        ECKey fromKey = new ECKey();
+        ECKey fromKey = ECKey.random();
         Address fromAddress = fromKey.toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
         Transaction tx = new Transaction();
-        TransactionOutPoint outPoint = new TransactionOutPoint(0, utxo_id);
+        TransactionOutPoint outPoint = TransactionOutPoint.of(utxo_id, 0);
         TransactionOutput output = new TransactionOutput(null, inAmount, fromAddress);
         tx.addOutput(outAmount, toAddr);
         TransactionInput input = tx.addSignedInput(outPoint, ScriptBuilder.createOutputScript(fromAddress), inAmount, fromKey);
 
         // verify signature
-        input.getScriptSig().correctlySpends(tx, 0, null, null, ScriptBuilder.createOutputScript(fromAddress), null);
+        ScriptExecution.correctlySpends(input.getScriptSig(), tx, 0, null, null, ScriptBuilder.createOutputScript(fromAddress), null);
 
         byte[] rawTx = tx.serialize();
 
@@ -230,20 +230,20 @@ public class TransactionTest {
 
     @Test
     public void addSignedInput_P2WPKH() {
-        final Address toAddr = new ECKey().toAddress(ScriptType.P2WPKH, BitcoinNetwork.TESTNET);
+        final Address toAddr = ECKey.random().toAddress(ScriptType.P2WPKH, BitcoinNetwork.TESTNET);
         final Sha256Hash utxo_id = Sha256Hash.wrap("81b4c832d70cb56ff957589752eb4125a4cab78a25a8fc52d6a09e5bd4404d48");
         final Coin inAmount = Coin.ofSat(91234);
         final Coin outAmount = Coin.ofSat(91234);
 
-        ECKey fromKey = new ECKey();
+        ECKey fromKey = ECKey.random();
         Address fromAddress = fromKey.toAddress(ScriptType.P2WPKH, BitcoinNetwork.TESTNET);
         Transaction tx = new Transaction();
-        TransactionOutPoint outPoint = new TransactionOutPoint(0, utxo_id);
+        TransactionOutPoint outPoint = TransactionOutPoint.of(utxo_id, 0);
         tx.addOutput(outAmount, toAddr);
         TransactionInput input = tx.addSignedInput(outPoint, ScriptBuilder.createOutputScript(fromAddress), inAmount, fromKey);
 
         // verify signature
-        input.getScriptSig().correctlySpends(tx, 0, input.getWitness(), input.getValue(),
+        ScriptExecution.correctlySpends(input.getScriptSig(), tx, 0, input.getWitness(), input.getValue(),
                 ScriptBuilder.createOutputScript(fromAddress), null);
 
         byte[] rawTx = tx.serialize();
@@ -313,7 +313,9 @@ public class TransactionTest {
         assertEquals("025476c2e83188368da1ff3e292e7acafcdb3566bb0ad253f62fc70f07aeee6357", key1.getPublicKeyAsHex());
         Script scriptPubKey1 = ScriptBuilder.createP2WPKHOutputScript(key1);
         assertEquals("00141d0f172a0ecb48aee1be1f2687d2963ae33f71a1", ByteUtils.formatHex(scriptPubKey1.program()));
-        txIn1.connect(new Transaction().addOutput(Coin.COIN.multiply(6), scriptPubKey1));
+        Transaction txConnected = new Transaction();
+        txConnected.addOutput(new TransactionOutput(txConnected, Coin.SATOSHI, new byte[0])); // dummy output to fill index 0
+        txIn1.connect(txConnected.addOutput(Coin.COIN.multiply(6), scriptPubKey1)); // so this connected output gets index 1
 
         assertEquals("20815d7bebd740c2ca02c27b40ff30c85a46d3790eeee870282dda44f9dfa767",
                 tx.hashForSignature(0, scriptPubKey0, Transaction.SigHash.ALL, false).toString());
@@ -337,11 +339,13 @@ public class TransactionTest {
                 ByteUtils.formatHex(txSig1.encodeToBitcoin()));
 
         assertFalse(correctlySpends(txIn0, scriptPubKey0, 0));
-        txIn0.setScriptSig(new ScriptBuilder().data(txSig0.encodeToBitcoin()).build());
+        txIn0 = txIn0.withScriptSig(new ScriptBuilder().data(txSig0.encodeToBitcoin()).build());
+	    tx.replaceInput(0, txIn0);
         assertTrue(correctlySpends(txIn0, scriptPubKey0, 0));
 
         assertFalse(correctlySpends(txIn1, scriptPubKey1, 1));
-        txIn1.setWitness(TransactionWitness.redeemP2WPKH(txSig1, key1));
+        txIn1 = txIn1.withWitness(TransactionWitness.redeemP2WPKH(txSig1, key1));
+        tx.replaceInput(1, txIn1);
         // no redeem script for p2wpkh
         assertTrue(correctlySpends(txIn1, scriptPubKey1, 1));
 // expected: 00000049483045022100[8b9d1dc26ba6a9cb62127b02742fa9d754cd3bebf337f7a55d114c8e5cdd30be022040529b194ba3f9281a99f2b1c0a19c0489bc22ede944ccf4ecbab4cc618ef3ed01eeffffffef51e1b804cc89d182d279655c3aa89e815b1b309fe287d9b2b55d57b90ec68a0100000000ffffffff02202cb206000000001976a9148280b37df378db99f66f85c95a783a76ac7a6d5988ac9093510d000000001976a9143bde42dbee7e4dbe6a21b2d50ce2f0167faa815988ac000247304402203609e17b84f6a7d30c80bfa610b5b4542f32a8a0d5447a12fb1366d7f01cc44a0220573a954c4518331561406f90300e8f3358f51928d43c212a8caed02de67eebee]  0121025476c2e8318836
@@ -416,8 +420,9 @@ public class TransactionTest {
                 ByteUtils.formatHex(txSig.encodeToBitcoin()));
 
         assertFalse(correctlySpends(txIn, scriptPubKey, 0));
-        txIn.setWitness(TransactionWitness.redeemP2WPKH(txSig, key));
-        txIn.setScriptSig(new ScriptBuilder().data(redeemScript.program()).build());
+        txIn = txIn.withWitness(TransactionWitness.redeemP2WPKH(txSig, key));
+        txIn = txIn.withScriptSig(new ScriptBuilder().data(redeemScript.program()).build());
+        tx.replaceInput(0, txIn);
         assertTrue(correctlySpends(txIn, scriptPubKey, 0));
 
         String signedTxHex = "01000000" // version
@@ -465,8 +470,8 @@ public class TransactionTest {
 
     private boolean correctlySpends(TransactionInput txIn, Script scriptPubKey, int inputIndex) {
         try {
-            txIn.getScriptSig().correctlySpends(txIn.getParentTransaction(), inputIndex, txIn.getWitness(),
-                    txIn.getValue(), scriptPubKey, Script.ALL_VERIFY_FLAGS);
+            ScriptExecution.correctlySpends(txIn.getScriptSig(), txIn.getParentTransaction(), inputIndex, txIn.getWitness(),
+                    txIn.getValue(), scriptPubKey, ScriptExecution.ALL_VERIFY_FLAGS);
             return true;
         } catch (ScriptException x) {
             return false;
@@ -484,8 +489,7 @@ public class TransactionTest {
     @Test
     public void testToStringWhenLockTimeIsSpecifiedInBlockHeight() {
         Transaction tx = FakeTxBuilder.createFakeTx(TESTNET.network());
-        TransactionInput input = tx.getInput(0);
-        input.setSequenceNumber(42);
+        tx.replaceInput(0, tx.getInput(0).withSequence(42));
 
         int TEST_LOCK_TIME = 20;
         tx.setLockTime(TEST_LOCK_TIME);
@@ -516,7 +520,7 @@ public class TransactionTest {
         };
 
         tx.addInput(ti);
-        assertTrue(tx.toString().contains("[exception: "));
+        assertTrue(tx.toString().contains("exception: "));
     }
 
     @Test
@@ -555,7 +559,7 @@ public class TransactionTest {
 
     @Test(expected = ScriptException.class)
     public void testAddSignedInputThrowsExceptionWhenScriptIsNotToRawPubKeyAndIsNotToAddress() {
-        ECKey key = new ECKey();
+        ECKey key = ECKey.random();
         Address addr = key.toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
         TransactionOutput fakeOutput = FakeTxBuilder.createFakeTx(TESTNET.network(), Coin.COIN, addr).getOutput(0);
 
@@ -573,11 +577,11 @@ public class TransactionTest {
         int size1 = tx1.messageSize();
         int size2 = tx1.getMessageSizeForPriorityCalc();
         assertEquals(113, size1 - size2);
-        tx1.getInput(0).setScriptSig(Script.parse(new byte[109]));
+        tx1.replaceInput(0, tx1.getInput(0).withScriptSig(Script.parse(new byte[109])));
         assertEquals(78, tx1.getMessageSizeForPriorityCalc());
-        tx1.getInput(0).setScriptSig(Script.parse(new byte[110]));
+        tx1.replaceInput(0, tx1.getInput(0).withScriptSig(Script.parse(new byte[110])));
         assertEquals(78, tx1.getMessageSizeForPriorityCalc());
-        tx1.getInput(0).setScriptSig(Script.parse(new byte[111]));
+        tx1.replaceInput(0, tx1.getInput(0).withScriptSig(Script.parse(new byte[111])));
         assertEquals(79, tx1.getMessageSizeForPriorityCalc());
     }
 
@@ -611,7 +615,7 @@ public class TransactionTest {
         Transaction tx = FakeTxBuilder.createFakeTx(TESTNET.network());
         assertFalse(tx.isOptInFullRBF());
 
-        tx.getInput(0).setSequenceNumber(TransactionInput.NO_SEQUENCE - 2);
+        tx.replaceInput(0, tx.getInput(0).withSequence(TransactionInput.NO_SEQUENCE - 2));
         assertTrue(tx.isOptInFullRBF());
     }
 
@@ -620,12 +624,12 @@ public class TransactionTest {
      */
     @Test
     public void testHashForSignatureThreadSafety() throws Exception {
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         Block genesis = TESTNET.getGenesisBlock();
-        Block block1 = genesis.createNextBlock(new ECKey().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET),
-                    genesis.getTransactions().get(0).getOutput(0).getOutPointFor());
+        Block block1 = TestBlocks.createNextBlock(genesis, ECKey.random().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET),
+                    genesis.transaction(0).getOutput(0).getOutPointFor());
 
-        final Transaction tx = block1.getTransactions().get(1);
+        final Transaction tx = block1.transaction(1);
         final Sha256Hash txHash = tx.getTxId();
         final String txNormalizedHash = tx.hashForSignature(
                 0,
@@ -668,100 +672,62 @@ public class TransactionTest {
         return size -> (R[]) arrayCreator.apply(size);
     }
 
-    @Test
+    @Test(expected = BufferUnderflowException.class)
     public void parseTransactionWithHugeDeclaredInputsSize() {
-        Transaction tx = new HugeDeclaredSizeTransaction(true, false, false);
-        byte[] serializedTx = tx.serialize();
-        try {
-            Transaction.read(ByteBuffer.wrap(serializedTx));
-            fail("We expect BufferUnderflowException with the fixed code and OutOfMemoryError with the buggy code, so this is weird");
-        } catch (BufferUnderflowException e) {
-            //Expected, do nothing
-        }
+        VarInt zero = VarInt.of(0);
+        VarInt huge = VarInt.of(Integer.MAX_VALUE);
+        // construct non-segwit transaction with HUGE txin count
+        ByteBuffer buf = ByteBuffer.allocate(4 + huge.getSizeInBytes() + zero.getSizeInBytes() + 4);
+        writeInt32LE(1, buf); // version
+        huge.write(buf); // HUGE txin count, txins intentionally missing
+        zero.write(buf); // txout count, no txouts
+        writeInt32LE(0, buf); // lock_time
+        checkState(!buf.hasRemaining());
+        ((Buffer) buf).rewind();
+
+        // make sure this safely throws BufferUnderflowException rather than running out of memory
+        Transaction.read(buf);
     }
 
-    @Test
+    @Test(expected = BufferUnderflowException.class)
     public void parseTransactionWithHugeDeclaredOutputsSize() {
-        Transaction tx = new HugeDeclaredSizeTransaction(false, true, false);
-        byte[] serializedTx = tx.serialize();
-        try {
-            Transaction.read(ByteBuffer.wrap(serializedTx));
-            fail("We expect BufferUnderflowException with the fixed code and OutOfMemoryError with the buggy code, so this is weird");
-        } catch (BufferUnderflowException e) {
-            //Expected, do nothing
-        }
+        VarInt zero = VarInt.of(0);
+        VarInt huge = VarInt.of(Integer.MAX_VALUE);
+        // construct non-segwit transaction with HUGE txout count
+        ByteBuffer buf = ByteBuffer.allocate(4 + zero.getSizeInBytes() + huge.getSizeInBytes() + 4);
+        writeInt32LE(1, buf); // version
+        zero.write(buf); // txin count, no txins
+        huge.write(buf); // HUGE txout count, txouts intentionally missing
+        writeInt32LE(0, buf); // lock_time
+        checkState(!buf.hasRemaining());
+        ((Buffer) buf).rewind();
+
+        // make sure this safely throws BufferUnderflowException rather than running out of memory
+        Transaction.read(buf);
     }
 
-    @Test
+    @Test(expected = BufferUnderflowException.class)
     public void parseTransactionWithHugeDeclaredWitnessPushCountSize() {
-        Transaction tx = new HugeDeclaredSizeTransaction(false, false, true);
-        byte[] serializedTx = tx.serialize();
-        try {
-            Transaction.read(ByteBuffer.wrap(serializedTx));
-            fail("We expect BufferUnderflowException with the fixed code and OutOfMemoryError with the buggy code, so this is weird");
-        } catch (BufferUnderflowException e) {
-            //Expected, do nothing
-        }
-    }
+        VarInt zero = VarInt.of(0);
+        VarInt one = VarInt.of(1);
+        VarInt huge = VarInt.of(Integer.MAX_VALUE);
+        TransactionInput in = new TransactionInput(null, new byte[0], TransactionOutPoint.UNCONNECTED);
+        // construct segwit transaction with one input and its witness with HUGE push count
+        ByteBuffer buf = ByteBuffer.allocate(4 + 2 +
+                one.getSizeInBytes() + in.messageSize() + zero.getSizeInBytes() + huge.getSizeInBytes() + 4);
+        writeInt32LE(1, buf); // version
+        buf.put((byte) 0); // marker
+        buf.put((byte) 1);// flag
+        one.write(buf); // txin count
+        in.write(buf); // txin
+        zero.write(buf); // txout count, no txouts
+        huge.write(buf); // HUGE witness pushes count, pushes intentionally missing
+        writeInt32LE(0, buf); // lock_time
+        checkState(!buf.hasRemaining());
+        ((Buffer) buf).rewind();
 
-    private static class HugeDeclaredSizeTransaction extends Transaction {
-
-        private boolean hackInputsSize;
-        private boolean hackOutputsSize;
-        private boolean hackWitnessPushCountSize;
-
-        public HugeDeclaredSizeTransaction(boolean hackInputsSize, boolean hackOutputsSize, boolean hackWitnessPushCountSize) {
-            super();
-            Transaction inputTx = new Transaction();
-            inputTx.addOutput(Coin.FIFTY_COINS, new ECKey());
-            this.addInput(inputTx.getOutput(0));
-            this.getInput(0).disconnect();
-            TransactionWitness witness = TransactionWitness.of(new byte[] { 0 });
-            this.getInput(0).setWitness(witness);
-            this.addOutput(Coin.COIN, new ECKey());
-
-            this.hackInputsSize = hackInputsSize;
-            this.hackOutputsSize = hackOutputsSize;
-            this.hackWitnessPushCountSize = hackWitnessPushCountSize;
-        }
-
-        @Override
-        protected void bitcoinSerializeToStream(OutputStream stream, boolean useSegwit) throws IOException {
-            // version
-            writeInt32LE(getVersion(), stream);
-            // marker, flag
-            if (useSegwit) {
-                stream.write(0);
-                stream.write(1);
-            }
-            // txin_count, txins
-            long inputsSize = hackInputsSize ? Integer.MAX_VALUE : getInputs().size();
-            stream.write(VarInt.of(inputsSize).serialize());
-            for (TransactionInput in : getInputs())
-                stream.write(in.serialize());
-            // txout_count, txouts
-            long outputsSize = hackOutputsSize ? Integer.MAX_VALUE : getOutputs().size();
-            stream.write(VarInt.of(outputsSize).serialize());
-            for (TransactionOutput out : getOutputs())
-                stream.write(out.serialize());
-            // script_witnisses
-            if (useSegwit) {
-                for (TransactionInput in : getInputs()) {
-                    TransactionWitness witness = in.getWitness();
-                    long pushCount = hackWitnessPushCountSize ? Integer.MAX_VALUE : witness.getPushCount();
-                    stream.write(VarInt.of(pushCount).serialize());
-                    for (int i = 0; i < witness.getPushCount(); i++) {
-                        byte[] push = witness.getPush(i);
-                        stream.write(VarInt.of(push.length).serialize());
-                        stream.write(push);
-                    }
-
-                    stream.write(in.getWitness().serialize());
-                }
-            }
-            // lock_time
-            writeInt32LE(lockTime().rawValue(), stream);
-        }
+        // make sure this safely throws BufferUnderflowException rather than running out of memory
+        Transaction.read(buf, WITNESS_VERSION.intValue());
     }
 
     @Test

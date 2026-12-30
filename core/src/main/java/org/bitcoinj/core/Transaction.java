@@ -18,7 +18,6 @@
 package org.bitcoinj.core;
 
 import com.google.common.base.MoreObjects;
-import com.google.common.math.IntMath;
 import org.bitcoinj.base.Address;
 import org.bitcoinj.base.Coin;
 import org.bitcoinj.base.Network;
@@ -42,27 +41,21 @@ import org.bitcoinj.script.ScriptOpCodes;
 import org.bitcoinj.script.ScriptPattern;
 import org.bitcoinj.signers.TransactionSigner;
 import org.bitcoinj.utils.ExchangeRate;
-import org.bitcoinj.wallet.Wallet;
-import org.bitcoinj.wallet.WalletTransaction.Pool;
+import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.OutputStream;
-import java.math.BigInteger;
+import org.jspecify.annotations.Nullable;
 import java.math.RoundingMode;
+import java.nio.BufferOverflowException;
 import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -74,7 +67,6 @@ import static org.bitcoinj.base.internal.Preconditions.checkArgument;
 import static org.bitcoinj.base.internal.Preconditions.checkState;
 import static org.bitcoinj.core.ProtocolVersion.WITNESS_VERSION;
 import static org.bitcoinj.base.internal.ByteUtils.writeInt32LE;
-import static org.bitcoinj.base.internal.ByteUtils.writeInt64LE;
 
 /**
  * <p>A transaction represents the movement of coins from some addresses to some other addresses. It can also represent
@@ -92,7 +84,7 @@ import static org.bitcoinj.base.internal.ByteUtils.writeInt64LE;
  * 
  * <p>Instances of this class are not safe for use by multiple threads.</p>
  */
-public class Transaction extends BaseMessage {
+public class Transaction implements Message {
     private static final Comparator<Transaction> SORT_TX_BY_ID = Comparator.comparing(Transaction::getTxId);
 
     /**
@@ -143,18 +135,47 @@ public class Transaction extends BaseMessage {
     public static final int LOCKTIME_THRESHOLD = (int) LockTime.THRESHOLD;
 
     /** How many bytes a transaction can be before it won't be relayed anymore. Currently 100kb. */
-    public static final int MAX_STANDARD_TX_SIZE = 100000;
+    public static final int MAX_STANDARD_TX_SIZE = 100_000;
 
     /**
-     * If feePerKb is lower than this, Bitcoin Core will treat it as if there were no fee.
+     * If fee rate is lower than this, Bitcoin Core will treat it as if there were no fee.
      */
-    public static final Coin REFERENCE_DEFAULT_MIN_TX_FEE = Coin.valueOf(10000);
+    public static final Coin REFERENCE_DEFAULT_MIN_TX_FEE_RATE = Coin.valueOf(10000); // per vkB
+
+    /** @deprecated use {@link #REFERENCE_DEFAULT_MIN_TX_FEE_RATE} */
+    @Deprecated
+    public static final Coin REFERENCE_DEFAULT_MIN_TX_FEE = REFERENCE_DEFAULT_MIN_TX_FEE_RATE;
 
     /**
-     * If using this feePerKb, transactions will get confirmed within the next couple of blocks.
-     * This should be adjusted from time to time. Last adjustment: February 2017.
+     * Minimum feerate for defining dust, in sats per kB.
      */
-    public static final Coin DEFAULT_TX_FEE = Coin.valueOf(100000); // 1 mBTC
+    public static final Coin DUST_RELAY_TX_FEE_RATE = Coin.valueOf(30_000); // per kB
+
+    /**
+     * If using this fee rate, transactions will get confirmed within the next couple of blocks.
+     * This should be adjusted from time to time. Last adjustment: January 2026.
+     */
+    public static final Coin DEFAULT_TX_FEE_RATE = Coin.valueOf(10_000); // per vkB
+
+    /** @deprecated use {@link #DEFAULT_TX_FEE_RATE} */
+    @Deprecated
+    public static final Coin DEFAULT_TX_FEE = DEFAULT_TX_FEE_RATE;
+
+    /**
+     * The scale factor for Witness data in Segregated Witness transactions.
+     * @see <a href="https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki">BIP 141</a>
+     */
+    public static final int WITNESS_SCALE_FACTOR = 4;
+
+    /**
+     * Virtual transaction size is defined as Transaction weight / 4 (rounded up to the next integer).
+     * @param weight the transaction weight
+     * @return the virtual transaction size
+     * @see <a href="https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki">BIP 141</a>
+     */
+    public static int calculateVirtualTransactionSize(int weight) {
+        return (weight + WITNESS_SCALE_FACTOR - 1) / WITNESS_SCALE_FACTOR; // round up
+    }
 
     private final int protocolVersion;
 
@@ -221,6 +242,10 @@ public class Transaction extends BaseMessage {
      */
     @Nullable
     private String memo;
+
+    // These are in memory helpers only. They contain the transaction hashes without and with witness.
+    private Sha256Hash cachedTxId;
+    private Sha256Hash cachedWTxId;
 
     /**
      * Constructs an incomplete coinbase transaction with a minimal input script and no outputs.
@@ -324,17 +349,22 @@ public class Transaction extends BaseMessage {
     }
 
     /**
-     * Returns the transaction id as you see them in block explorers. It is used as a reference by transaction inputs
+     * Returns the transaction ID as you see them in block explorers. It is used as a reference by transaction inputs
      * via outpoints.
+     *
+     * @return transaction ID
      */
     public Sha256Hash getTxId() {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try {
-            bitcoinSerializeToStream(baos, false);
-        } catch (IOException e) {
-            throw new RuntimeException(e); // cannot happen
+        if (cachedTxId == null) {
+            if (!hasWitnesses() && cachedWTxId != null) {
+                cachedTxId = cachedWTxId;
+            } else {
+                ByteBuffer buf = ByteBuffer.allocate(messageSize(false));
+                write(buf, false);
+                cachedTxId = Sha256Hash.wrapReversed(Sha256Hash.hash(buf.array()));
+            }
         }
-        return Sha256Hash.wrapReversed(Sha256Hash.hash(baos.toByteArray()));
+        return cachedTxId;
     }
 
     /**
@@ -346,40 +376,54 @@ public class Transaction extends BaseMessage {
     }
 
     /**
-     * Returns the witness transaction id (aka witness id) as per BIP144. For transactions without witness, this is the
+     * Determines if segwit serialization should be used for this transaction, based on whether it has any witnesses
+     * and on protocol version.
+     *
+     * @return {@code true} if segwit serialization should be used, {@code false} otherwise
+     */
+    private boolean useSegwitSerialization() {
+        return hasWitnesses() && allowWitness(protocolVersion);
+    }
+
+    /**
+     * Returns the witness transaction ID (aka witness ID) as per BIP144. For transactions without witness, this is the
      * same as {@link #getTxId()}.
+     *
+     * @return witness transaction ID
      */
     public Sha256Hash getWTxId() {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try {
-            bitcoinSerializeToStream(baos, hasWitnesses());
-        } catch (IOException e) {
-            throw new RuntimeException(e); // cannot happen
+        if (cachedWTxId == null) {
+            if (!hasWitnesses() && cachedTxId != null) {
+                cachedWTxId = cachedTxId;
+            } else {
+                ByteBuffer buf = ByteBuffer.allocate(messageSize(hasWitnesses()));
+                write(buf, hasWitnesses());
+                cachedWTxId = Sha256Hash.wrapReversed(Sha256Hash.hash(buf.array()));
+            }
         }
-        return Sha256Hash.wrapReversed(Sha256Hash.hash(baos.toByteArray()));
+        return cachedWTxId;
+    }
+
+    /** invalidates cache for both transaction IDs */
+    private void invalidateCachedTxIds() {
+        cachedTxId = null;
+        cachedWTxId = null;
     }
 
     /** Gets the transaction weight as defined in BIP141. */
     public int getWeight() {
         if (!hasWitnesses())
             return this.messageSize() * 4;
-        try (final ByteArrayOutputStream stream = new ByteArrayOutputStream(255)) { // just a guess at an average tx length
-            bitcoinSerializeToStream(stream, false);
-            final int baseSize = stream.size();
-            stream.reset();
-            bitcoinSerializeToStream(stream, true);
-            final int totalSize = stream.size();
-            return baseSize * 3 + totalSize;
-        } catch (IOException e) {
-            throw new RuntimeException(e); // cannot happen
-        }
+        int baseSize = messageSize(false);
+        int totalSize = messageSize(true);
+        return baseSize * 3 + totalSize;
     }
 
     /** Gets the virtual transaction size as defined in BIP141. */
     public int getVsize() {
         if (!hasWitnesses())
             return this.messageSize();
-        return IntMath.divide(getWeight(), 4, RoundingMode.CEILING); // round up
+        return calculateVirtualTransactionSize(getWeight());
     }
 
 
@@ -399,15 +443,11 @@ public class Transaction extends BaseMessage {
 
     /**
      * Calculates the sum of the outputs that are sending coins to a key in the wallet.
+     * @deprecated Use {@link TransactionBag#getValueSentToMe(Transaction)}
      */
+    @Deprecated
     public Coin getValueSentToMe(TransactionBag transactionBag) {
-        // This is tested in WalletTest.
-        Coin v = Coin.ZERO;
-        for (TransactionOutput o : outputs) {
-            if (!o.isMineOrWatched(transactionBag)) continue;
-            v = v.add(o.getValue());
-        }
-        return v;
+        return transactionBag.getValueSentToMe(this);
     }
 
     /**
@@ -471,27 +511,11 @@ public class Transaction extends BaseMessage {
      * blocks containing the input transactions if the key is in the wallet but the transactions are not.
      *
      * @return sum of the inputs that are spending coins with keys in the wallet
+     * @deprecated Use {@link TransactionBag#getValueSentToMe(Transaction)}
      */
-    public Coin getValueSentFromMe(TransactionBag wallet) throws ScriptException {
-        // This is tested in WalletTest.
-        Coin v = Coin.ZERO;
-        for (TransactionInput input : inputs) {
-            // This input is taking value from a transaction in our wallet. To discover the value,
-            // we must find the connected transaction.
-            TransactionOutput connected = input.getConnectedOutput(wallet.getTransactionPool(Pool.UNSPENT));
-            if (connected == null)
-                connected = input.getConnectedOutput(wallet.getTransactionPool(Pool.SPENT));
-            if (connected == null)
-                connected = input.getConnectedOutput(wallet.getTransactionPool(Pool.PENDING));
-            if (connected == null)
-                continue;
-            // The connected output may be the change to the sender of a previous input sent to this wallet. In this
-            // case we ignore it.
-            if (!connected.isMineOrWatched(wallet))
-                continue;
-            v = v.add(connected.getValue());
-        }
-        return v;
+    @Deprecated
+    public Coin getValueSentFromMe(TransactionBag transactionBag) throws ScriptException {
+        return transactionBag.getValueSentFromMe(this);
     }
 
     /**
@@ -505,10 +529,11 @@ public class Transaction extends BaseMessage {
     }
 
     /**
-     * Returns the difference of {@link Transaction#getValueSentToMe(TransactionBag)} and {@link Transaction#getValueSentFromMe(TransactionBag)}.
+     * @deprecated Use {@link TransactionBag#getValue}
      */
-    public Coin getValue(TransactionBag wallet) throws ScriptException {
-        return getValueSentToMe(wallet).subtract(getValueSentFromMe(wallet));
+    @Deprecated
+    public Coin getValue(TransactionBag transactionBag) throws ScriptException {
+        return transactionBag.getValue(this);
     }
 
     /**
@@ -546,13 +571,11 @@ public class Transaction extends BaseMessage {
     /**
      * Returns false if this transaction has at least one output that is owned by the given wallet and unspent, true
      * otherwise.
+     * @deprecated Use {@link TransactionBag#isEveryOwnedOutputSpent(Transaction)}
      */
+    @Deprecated
     public boolean isEveryOwnedOutputSpent(TransactionBag transactionBag) {
-        for (TransactionOutput output : outputs) {
-            if (output.isAvailableForSpending() && output.isMineOrWatched(transactionBag))
-                return false;
-        }
-        return true;
+        return transactionBag.isEveryOwnedOutputSpent(this);
     }
 
     /**
@@ -561,12 +584,6 @@ public class Transaction extends BaseMessage {
      */
     public Optional<Instant> updateTime() {
         return Optional.ofNullable(updateTime);
-    }
-
-    /** @deprecated use {@link #updateTime()} */
-    @Deprecated
-    public Date getUpdateTime() {
-        return Date.from(updateTime().orElse(Instant.EPOCH));
     }
 
     /**
@@ -582,15 +599,6 @@ public class Transaction extends BaseMessage {
      */
     public void clearUpdateTime() {
         this.updateTime = null;
-    }
-
-    /** @deprecated use {@link #setUpdateTime(Instant)} or {@link #clearUpdateTime()} */
-    @Deprecated
-    public void setUpdateTime(Date updateTime) {
-        if (updateTime != null && updateTime.getTime() > 0)
-            setUpdateTime(updateTime.toInstant());
-        else
-            clearUpdateTime();
     }
 
     /**
@@ -637,6 +645,7 @@ public class Transaction extends BaseMessage {
         for (long i = 0; i < numInputs; i++) {
             inputs.add(TransactionInput.read(payload, this));
         }
+        invalidateCachedTxIds();
     }
 
     private void readOutputs(ByteBuffer payload) throws BufferUnderflowException, ProtocolException {
@@ -647,11 +656,14 @@ public class Transaction extends BaseMessage {
         for (long i = 0; i < numOutputs; i++) {
             outputs.add(TransactionOutput.read(payload, this));
         }
+        invalidateCachedTxIds();
     }
 
     private void readWitnesses(ByteBuffer payload) throws BufferUnderflowException, ProtocolException {
-        for (TransactionInput input : inputs) {
-            input.setWitness(TransactionWitness.read(payload));
+        int numInputs = inputs.size();
+        for (int i = 0; i < numInputs; i++) {
+            TransactionWitness witness = TransactionWitness.read(payload);
+            replaceInput(i, getInput(i).withWitness(witness));
         }
     }
 
@@ -752,14 +764,14 @@ public class Transaction extends BaseMessage {
             s.append(indent).append("purpose: ").append(purpose).append('\n');
         if (isCoinBase()) {
             s.append(indent).append("coinbase\n");
-        } else if (!inputs.isEmpty()) {
-            int i = 0;
+        }
+        if (!inputs.isEmpty()) {
             for (TransactionInput in : inputs) {
                 s.append(indent).append("   ");
                 s.append("in   ");
 
                 try {
-                    s.append(in.getScriptSig());
+                    s.append(in.getScriptSig()); // throws ScriptException
                     final Coin value = in.getValue();
                     if (value != null)
                         s.append("  ").append(value.toFriendlyString());
@@ -794,10 +806,17 @@ public class Transaction extends BaseMessage {
                             s.append(", has RLT");
                         s.append('\n');
                     }
-                } catch (Exception e) {
-                    s.append("[exception: ").append(e.getMessage()).append("]\n");
+                } catch (ScriptException e) {
+                    s.append(ByteUtils.formatHex(in.getScriptBytes()));
+                    if (!isCoinBase()) {
+                        final Coin value = in.getValue();
+                        if (value != null)
+                            s.append("  ").append(value.toFriendlyString());
+                        s.append('\n');
+                        s.append(indent).append("        exception: ").append(e.getMessage());
+                    }
+                    s.append('\n');
                 }
-                i++;
             }
         } else {
             s.append(indent).append("   ");
@@ -856,6 +875,7 @@ public class Transaction extends BaseMessage {
             input.setParent(null);
         }
         inputs.clear();
+        invalidateCachedTxIds();
     }
 
     /**
@@ -866,7 +886,9 @@ public class Transaction extends BaseMessage {
      * @return the newly created input.
      */
     public TransactionInput addInput(TransactionOutput from) {
-        return addInput(new TransactionInput(this, from));
+        TransactionInput input = addInput(new TransactionInput(this, from));
+        invalidateCachedTxIds();
+        return input;
     }
 
     /**
@@ -876,6 +898,7 @@ public class Transaction extends BaseMessage {
     public TransactionInput addInput(TransactionInput input) {
         input.setParent(this);
         inputs.add(input);
+        invalidateCachedTxIds();
         return input;
     }
 
@@ -884,7 +907,10 @@ public class Transaction extends BaseMessage {
      * @return the newly created input.
      */
     public TransactionInput addInput(Sha256Hash spendTxHash, long outputIndex, Script script) {
-        return addInput(new TransactionInput(this, script.program(), new TransactionOutPoint(outputIndex, spendTxHash)));
+        TransactionInput input = addInput(new TransactionInput(this, script.program(),
+                TransactionOutPoint.of(spendTxHash, outputIndex)));
+        invalidateCachedTxIds();
+        return input;
     }
 
     /**
@@ -902,7 +928,7 @@ public class Transaction extends BaseMessage {
      * @return The newly created input
      * @throws ScriptException if the scriptPubKey is something we don't know how to sign.
      */
-    public TransactionInput addSignedInput(TransactionOutPoint prevOut, Script scriptPubKey, Coin amount, ECKey sigKey,
+    public TransactionInput addSignedInput(TransactionOutPoint prevOut, Script scriptPubKey, @NonNull Coin amount, ECKey sigKey,
                                            SigHash sigHash, boolean anyoneCanPay) throws ScriptException {
         // Verify the API user didn't try to do operations out of order.
         checkState(!outputs.isEmpty(), () ->
@@ -916,39 +942,26 @@ public class Transaction extends BaseMessage {
         if (ScriptPattern.isP2PK(scriptPubKey)) {
             TransactionSignature signature = calculateSignature(inputIndex, sigKey, scriptPubKey, sigHash,
                     anyoneCanPay);
-            input.setScriptSig(ScriptBuilder.createInputScript(signature));
-            input.setWitness(null);
+            input = input.withScriptSig(ScriptBuilder.createInputScript(signature));
+            input = input.withoutWitness();
+            replaceInput(inputIndex, input);
         } else if (ScriptPattern.isP2PKH(scriptPubKey)) {
             TransactionSignature signature = calculateSignature(inputIndex, sigKey, scriptPubKey, sigHash,
                     anyoneCanPay);
-            input.setScriptSig(ScriptBuilder.createInputScript(signature, sigKey));
-            input.setWitness(null);
+            input = input.withScriptSig(ScriptBuilder.createInputScript(signature, sigKey));
+            input = input.withoutWitness();
+            replaceInput(inputIndex, input);
         } else if (ScriptPattern.isP2WPKH(scriptPubKey)) {
             Script scriptCode = ScriptBuilder.createP2PKHOutputScript(sigKey);
             TransactionSignature signature = calculateWitnessSignature(inputIndex, sigKey, scriptCode, input.getValue(),
                     sigHash, anyoneCanPay);
-            input.setScriptSig(ScriptBuilder.createEmpty());
-            input.setWitness(TransactionWitness.redeemP2WPKH(signature, sigKey));
+            input = input.withScriptSig(ScriptBuilder.createEmpty());
+            input = input.withWitness(TransactionWitness.redeemP2WPKH(signature, sigKey));
+            replaceInput(inputIndex, input);
         } else {
             throw new ScriptException(ScriptError.SCRIPT_ERR_UNKNOWN_ERROR, "Don't know how to sign for this kind of scriptPubKey: " + scriptPubKey);
         }
         return input;
-    }
-
-    /**
-     * @param prevOut A reference to the output being spent
-     * @param scriptPubKey The scriptPubKey of the output
-     * @param sigKey The signing key
-     * @param sigHash enum specifying how the transaction hash is calculated
-     * @param anyoneCanPay anyone-can-pay hashing
-     * @return The newly created input
-     * @throws ScriptException if the scriptPubKey is something we don't know how to sign.
-     * @deprecated Use {@link Transaction#addSignedInput(TransactionOutPoint, Script, Coin, ECKey, SigHash, boolean)}
-     */
-    @Deprecated
-    public TransactionInput addSignedInput(TransactionOutPoint prevOut, Script scriptPubKey, ECKey sigKey,
-                                           SigHash sigHash, boolean anyoneCanPay) throws ScriptException {
-        return addSignedInput(prevOut, scriptPubKey, null, sigKey, sigHash, anyoneCanPay);
     }
 
     /**
@@ -962,21 +975,8 @@ public class Transaction extends BaseMessage {
      * @return The newly created input
      * @throws ScriptException if the scriptPubKey is something we don't know how to sign.
      */
-    public TransactionInput addSignedInput(TransactionOutPoint prevOut, Script scriptPubKey, Coin amount, ECKey sigKey) throws ScriptException {
+    public TransactionInput addSignedInput(TransactionOutPoint prevOut, Script scriptPubKey, @NonNull Coin amount, ECKey sigKey) throws ScriptException {
         return addSignedInput(prevOut, scriptPubKey, amount, sigKey, SigHash.ALL, false);
-    }
-
-    /**
-     * @param prevOut A reference to the output being spent
-     * @param scriptPubKey The scriptPubKey of the output
-     * @param sigKey The signing key
-     * @return The newly created input
-     * @throws ScriptException if the scriptPubKey is something we don't know how to sign.
-     * @deprecated Use {@link Transaction#addSignedInput(TransactionOutPoint, Script, Coin, ECKey)}
-     */
-    @Deprecated
-    public TransactionInput addSignedInput(TransactionOutPoint prevOut, Script scriptPubKey, ECKey sigKey) throws ScriptException {
-        return addSignedInput(prevOut, scriptPubKey, null, sigKey);
     }
 
     /**
@@ -1008,6 +1008,20 @@ public class Transaction extends BaseMessage {
     }
 
     /**
+     * Replaces an already added input. This is meant to amend a transaction before it's committed to a wallet.
+     *
+     * @param index index of input to replace
+     * @param input input to replace with
+     */
+    public void replaceInput(int index, TransactionInput input) {
+        TransactionInput oldInput = inputs.remove(index);
+        oldInput.setParent(null);
+        input.setParent(this);
+        inputs.add(index, input);
+        invalidateCachedTxIds();
+    }
+
+    /**
      * Removes all the outputs from this transaction.
      * Note that this also invalidates the length attribute
      */
@@ -1016,6 +1030,7 @@ public class Transaction extends BaseMessage {
             output.setParent(null);
         }
         outputs.clear();
+        invalidateCachedTxIds();
     }
 
     /**
@@ -1024,7 +1039,24 @@ public class Transaction extends BaseMessage {
     public TransactionOutput addOutput(TransactionOutput to) {
         to.setParent(this);
         outputs.add(to);
+        invalidateCachedTxIds();
         return to;
+    }
+
+    /**
+     * Replaces an already added output. This is meant to amend a transaction before it's committed to a wallet.
+     *
+     * @param index  index of output to replace
+     * @param output output to replace with
+     */
+    public void replaceOutput(int index, TransactionOutput output) {
+        TransactionOutput oldOutput = outputs.remove(index);
+        checkState(oldOutput.isAvailableForSpending(), () ->
+                "output to be replaced is buried in a wallet: " + oldOutput);
+        oldOutput.setParent(null);
+        output.setParent(this);
+        outputs.add(index, output);
+        invalidateCachedTxIds();
     }
 
     /**
@@ -1137,7 +1169,7 @@ public class Transaction extends BaseMessage {
      * <p>Calculates a signature hash, that is, a hash of a simplified form of the transaction. How exactly the transaction
      * is simplified is specified by the type and anyoneCanPay parameters.</p>
      *
-     * <p>This is a low level API and when using the regular {@link Wallet} class you don't have to call this yourself.
+     * <p>This is a low level API and when using the regular {@link org.bitcoinj.wallet.Wallet} class you don't have to call this yourself.
      * When working with more complex transaction types and contracts, it can be necessary. When signing a P2SH output
      * the redeemScript should be the script encoded into the scriptSig field, for normal transactions, it's the
      * scriptPubKey of the output you're signing for.</p>
@@ -1157,7 +1189,7 @@ public class Transaction extends BaseMessage {
      * <p>Calculates a signature hash, that is, a hash of a simplified form of the transaction. How exactly the transaction
      * is simplified is specified by the type and anyoneCanPay parameters.</p>
      *
-     * <p>This is a low level API and when using the regular {@link Wallet} class you don't have to call this yourself.
+     * <p>This is a low level API and when using the regular {@link org.bitcoinj.wallet.Wallet} class you don't have to call this yourself.
      * When working with more complex transaction types and contracts, it can be necessary. When signing a P2SH output
      * the redeemScript should be the script encoded into the scriptSig field, for normal transactions, it's the
      * scriptPubKey of the output you're signing for.</p>
@@ -1183,86 +1215,83 @@ public class Transaction extends BaseMessage {
         //
         //   https://en.bitcoin.it/wiki/Contracts
 
-        try {
-            // Create a copy of this transaction to operate upon because we need make changes to the inputs and outputs.
-            // It would not be thread-safe to change the attributes of the transaction object itself.
-            Transaction tx = Transaction.read(ByteBuffer.wrap(serialize()));
+        // Create a copy of this transaction to operate upon because we need make changes to the inputs and outputs.
+        // It would not be thread-safe to change the attributes of the transaction object itself.
+        Transaction tx = Transaction.read(ByteBuffer.wrap(serialize()));
 
-            // Clear input scripts in preparation for signing. If we're signing a fresh
-            // transaction that step isn't very helpful, but it doesn't add much cost relative to the actual
-            // EC math so we'll do it anyway.
-            for (int i = 0; i < tx.inputs.size(); i++) {
-                TransactionInput input = tx.inputs.get(i);
-                input.clearScriptBytes();
-                input.setWitness(null);
-            }
-
-            // This step has no purpose beyond being synchronized with Bitcoin Core's bugs. OP_CODESEPARATOR
-            // is a legacy holdover from a previous, broken design of executing scripts that shipped in Bitcoin 0.1.
-            // It was seriously flawed and would have let anyone take anyone elses money. Later versions switched to
-            // the design we use today where scripts are executed independently but share a stack. This left the
-            // OP_CODESEPARATOR instruction having no purpose as it was only meant to be used internally, not actually
-            // ever put into scripts. Deleting OP_CODESEPARATOR is a step that should never be required but if we don't
-            // do it, we could split off the best chain.
-            connectedScript = Script.removeAllInstancesOfOp(connectedScript, ScriptOpCodes.OP_CODESEPARATOR);
-
-            // Set the input to the script of its output. Bitcoin Core does this but the step has no obvious purpose as
-            // the signature covers the hash of the prevout transaction which obviously includes the output script
-            // already. Perhaps it felt safer to him in some way, or is another leftover from how the code was written.
-            TransactionInput input = tx.inputs.get(inputIndex);
-            input.setScriptBytes(connectedScript);
-
-            if ((sigHashType & 0x1f) == SigHash.NONE.value) {
-                // SIGHASH_NONE means no outputs are signed at all - the signature is effectively for a "blank cheque".
-                tx.outputs = new ArrayList<>(0);
-                // The signature isn't broken by new versions of the transaction issued by other parties.
-                for (int i = 0; i < tx.inputs.size(); i++)
-                    if (i != inputIndex)
-                        tx.inputs.get(i).setSequenceNumber(0);
-            } else if ((sigHashType & 0x1f) == SigHash.SINGLE.value) {
-                // SIGHASH_SINGLE means only sign the output at the same index as the input (ie, my output).
-                if (inputIndex >= tx.outputs.size()) {
-                    // The input index is beyond the number of outputs, it's a buggy signature made by a broken
-                    // Bitcoin implementation. Bitcoin Core also contains a bug in handling this case:
-                    // any transaction output that is signed in this case will result in both the signed output
-                    // and any future outputs to this public key being steal-able by anyone who has
-                    // the resulting signature and the public key (both of which are part of the signed tx input).
-
-                    // Bitcoin Core's bug is that SignatureHash was supposed to return a hash and on this codepath it
-                    // actually returns the constant "1" to indicate an error, which is never checked for. Oops.
-                    return Sha256Hash.wrap("0100000000000000000000000000000000000000000000000000000000000000");
-                }
-                // In SIGHASH_SINGLE the outputs after the matching input index are deleted, and the outputs before
-                // that position are "nulled out". Unintuitively, the value in a "null" transaction is set to -1.
-                tx.outputs = new ArrayList<>(tx.outputs.subList(0, inputIndex + 1));
-                for (int i = 0; i < inputIndex; i++)
-                    tx.outputs.set(i, new TransactionOutput(tx, Coin.NEGATIVE_SATOSHI, new byte[] {}));
-                // The signature isn't broken by new versions of the transaction issued by other parties.
-                for (int i = 0; i < tx.inputs.size(); i++)
-                    if (i != inputIndex)
-                        tx.inputs.get(i).setSequenceNumber(0);
-            }
-
-            if ((sigHashType & SigHash.ANYONECANPAY.value) == SigHash.ANYONECANPAY.value) {
-                // SIGHASH_ANYONECANPAY means the signature in the input is not broken by changes/additions/removals
-                // of other inputs. For example, this is useful for building assurance contracts.
-                tx.inputs = new ArrayList<>();
-                tx.inputs.add(input);
-            }
-
-            ByteArrayOutputStream bos = new ByteArrayOutputStream(255); // just a guess at an average tx length
-            tx.bitcoinSerializeToStream(bos, false);
-            // We also have to write a hash type (sigHashType is actually an unsigned char)
-            writeInt32LE(0x000000ff & sigHashType, bos);
-            // Note that this is NOT reversed to ensure it will be signed correctly. If it were to be printed out
-            // however then we would expect that it is IS reversed.
-            Sha256Hash hash = Sha256Hash.onceOf(bos.toByteArray());
-            bos.close();
-
-            return hash;
-        } catch (IOException e) {
-            throw new RuntimeException(e);  // Cannot happen.
+        // Clear input scripts in preparation for signing. If we're signing a fresh
+        // transaction that step isn't very helpful, but it doesn't add much cost relative to the actual
+        // EC math so we'll do it anyway.
+        for (int i = 0; i < tx.inputs.size(); i++) {
+            TransactionInput input = tx.getInput(i);
+            input = input.withoutScriptBytes();
+            input = input.withoutWitness();
+            tx.replaceInput(i, input);
         }
+
+        // This step has no purpose beyond being synchronized with Bitcoin Core's bugs. OP_CODESEPARATOR
+        // is a legacy holdover from a previous, broken design of executing scripts that shipped in Bitcoin 0.1.
+        // It was seriously flawed and would have let anyone take anyone elses money. Later versions switched to
+        // the design we use today where scripts are executed independently but share a stack. This left the
+        // OP_CODESEPARATOR instruction having no purpose as it was only meant to be used internally, not actually
+        // ever put into scripts. Deleting OP_CODESEPARATOR is a step that should never be required but if we don't
+        // do it, we could split off the best chain.
+        connectedScript = Script.removeAllInstancesOfOp(connectedScript, ScriptOpCodes.OP_CODESEPARATOR);
+
+        // Set the input to the script of its output. Bitcoin Core does this but the step has no obvious purpose as
+        // the signature covers the hash of the prevout transaction which obviously includes the output script
+        // already. Perhaps it felt safer to him in some way, or is another leftover from how the code was written.
+        TransactionInput input = tx.getInput(inputIndex);
+        input = input.withScriptBytes(connectedScript);
+        tx.replaceInput(inputIndex, input);
+
+        if ((sigHashType & 0x1f) == SigHash.NONE.value) {
+            // SIGHASH_NONE means no outputs are signed at all - the signature is effectively for a "blank cheque".
+            tx.outputs = new ArrayList<>(0);
+            // The signature isn't broken by new versions of the transaction issued by other parties.
+            for (int i = 0; i < tx.inputs.size(); i++)
+                if (i != inputIndex)
+                    tx.replaceInput(i, tx.getInput(i).withSequence(0));
+        } else if ((sigHashType & 0x1f) == SigHash.SINGLE.value) {
+            // SIGHASH_SINGLE means only sign the output at the same index as the input (ie, my output).
+            if (inputIndex >= tx.outputs.size()) {
+                // The input index is beyond the number of outputs, it's a buggy signature made by a broken
+                // Bitcoin implementation. Bitcoin Core also contains a bug in handling this case:
+                // any transaction output that is signed in this case will result in both the signed output
+                // and any future outputs to this public key being steal-able by anyone who has
+                // the resulting signature and the public key (both of which are part of the signed tx input).
+
+                // Bitcoin Core's bug is that SignatureHash was supposed to return a hash and on this codepath it
+                // actually returns the constant "1" to indicate an error, which is never checked for. Oops.
+                return Sha256Hash.wrap("0100000000000000000000000000000000000000000000000000000000000000");
+            }
+            // In SIGHASH_SINGLE the outputs after the matching input index are deleted, and the outputs before
+            // that position are "nulled out". Unintuitively, the value in a "null" transaction is set to -1.
+            tx.outputs = new ArrayList<>(tx.outputs.subList(0, inputIndex + 1));
+            for (int i = 0; i < inputIndex; i++)
+                tx.outputs.set(i, new TransactionOutput(tx, Coin.NEGATIVE_SATOSHI, new byte[] {}));
+            // The signature isn't broken by new versions of the transaction issued by other parties.
+            for (int i = 0; i < tx.inputs.size(); i++)
+                if (i != inputIndex)
+                    tx.replaceInput(i, tx.getInput(i).withSequence(0));
+        }
+
+        if ((sigHashType & SigHash.ANYONECANPAY.value) == SigHash.ANYONECANPAY.value) {
+            // SIGHASH_ANYONECANPAY means the signature in the input is not broken by changes/additions/removals
+            // of other inputs. For example, this is useful for building assurance contracts.
+            tx.inputs = new ArrayList<>();
+            tx.inputs.add(input);
+        }
+
+        ByteBuffer buf = ByteBuffer.allocate(tx.messageSize() + 4);
+        tx.write(buf, false);
+        // We also have to write a hash type (sigHashType is actually an unsigned char)
+        writeInt32LE(0x000000ff & sigHashType, buf);
+        // Note that this is NOT reversed to ensure it will be signed correctly. If it were to be printed out
+        // however then we would expect that it IS reversed.
+        Sha256Hash hash = Sha256Hash.onceOf(buf.array());
+
+        return hash;
     }
 
     public TransactionSignature calculateWitnessSignature(
@@ -1323,7 +1352,7 @@ public class Transaction extends BaseMessage {
      * <p>Calculates a signature hash, that is, a hash of a simplified form of the transaction. How exactly the transaction
      * is simplified is specified by the type and anyoneCanPay parameters.</p>
      *
-     * <p>This is a low level API and when using the regular {@link Wallet} class you don't have to call this yourself.
+     * <p>This is a low level API and when using the regular {@link org.bitcoinj.wallet.Wallet} class you don't have to call this yourself.
      * When working with more complex transaction types and contracts, it can be necessary. When signing a Witness output
      * the scriptCode should be the script encoded into the scriptSig field, for normal transactions, it's the
      * scriptPubKey of the output you're signing for. (See BIP143: https://github.com/bitcoin/bips/blob/master/bip-0143.mediawiki)</p>
@@ -1347,96 +1376,95 @@ public class Transaction extends BaseMessage {
             int inputIndex,
             byte[] scriptCode,
             Coin prevValue,
-            byte sigHashType){
-        ByteArrayOutputStream bos = new ByteArrayOutputStream(255); // just a guess at an average tx length
-        try {
-            byte[] hashPrevouts = new byte[32];
-            byte[] hashSequence = new byte[32];
-            byte[] hashOutputs = new byte[32];
-            int basicSigHashType = sigHashType & 0x1f;
-            boolean anyoneCanPay = (sigHashType & SigHash.ANYONECANPAY.value) == SigHash.ANYONECANPAY.value;
-            boolean signAll = (basicSigHashType != SigHash.SINGLE.value) && (basicSigHashType != SigHash.NONE.value);
+            byte sigHashType) {
+        Sha256Hash hashPrevouts = Sha256Hash.ZERO_HASH;
+        Sha256Hash hashSequence = Sha256Hash.ZERO_HASH;
+        Sha256Hash hashOutputs = Sha256Hash.ZERO_HASH;
+        int basicSigHashType = sigHashType & 0x1f;
+        boolean anyoneCanPay = (sigHashType & SigHash.ANYONECANPAY.value) == SigHash.ANYONECANPAY.value;
+        boolean signAll = (basicSigHashType != SigHash.SINGLE.value) && (basicSigHashType != SigHash.NONE.value);
 
-            if (!anyoneCanPay) {
-                ByteArrayOutputStream bosHashPrevouts = new ByteArrayOutputStream(256);
-                for (TransactionInput input : this.inputs) {
-                    bosHashPrevouts.write(input.getOutpoint().hash().serialize());
-                    writeInt32LE(input.getOutpoint().index(), bosHashPrevouts);
-                }
-                hashPrevouts = Sha256Hash.hash(bosHashPrevouts.toByteArray());
+        if (!anyoneCanPay) {
+            ByteBuffer bufHashPrevouts = ByteBuffer.allocate(this.inputs.size() * (Sha256Hash.LENGTH + 4));
+            for (TransactionInput input : this.inputs) {
+                input.getOutpoint().hash().write(bufHashPrevouts);
+                writeInt32LE(input.getOutpoint().index(), bufHashPrevouts);
             }
-
-            if (!anyoneCanPay && signAll) {
-                ByteArrayOutputStream bosSequence = new ByteArrayOutputStream(256);
-                for (TransactionInput input : this.inputs) {
-                    writeInt32LE(input.getSequenceNumber(), bosSequence);
-                }
-                hashSequence = Sha256Hash.hash(bosSequence.toByteArray());
-            }
-
-            if (signAll) {
-                ByteArrayOutputStream bosHashOutputs = new ByteArrayOutputStream(256);
-                for (TransactionOutput output : this.outputs) {
-                    writeInt64LE(
-                            BigInteger.valueOf(output.getValue().getValue()),
-                            bosHashOutputs
-                    );
-                    bosHashOutputs.write(VarInt.of(output.getScriptBytes().length).serialize());
-                    bosHashOutputs.write(output.getScriptBytes());
-                }
-                hashOutputs = Sha256Hash.hash(bosHashOutputs.toByteArray());
-            } else if (basicSigHashType == SigHash.SINGLE.value && inputIndex < outputs.size()) {
-                ByteArrayOutputStream bosHashOutputs = new ByteArrayOutputStream(256);
-                writeInt64LE(
-                        BigInteger.valueOf(this.outputs.get(inputIndex).getValue().getValue()),
-                        bosHashOutputs
-                );
-                bosHashOutputs.write(VarInt.of(this.outputs.get(inputIndex).getScriptBytes().length).serialize());
-                bosHashOutputs.write(this.outputs.get(inputIndex).getScriptBytes());
-                hashOutputs = Sha256Hash.hash(bosHashOutputs.toByteArray());
-            }
-            writeInt32LE(version, bos);
-            bos.write(hashPrevouts);
-            bos.write(hashSequence);
-            bos.write(inputs.get(inputIndex).getOutpoint().hash().serialize());
-            writeInt32LE(inputs.get(inputIndex).getOutpoint().index(), bos);
-            bos.write(VarInt.of(scriptCode.length).serialize());
-            bos.write(scriptCode);
-            writeInt64LE(BigInteger.valueOf(prevValue.getValue()), bos);
-            writeInt32LE(inputs.get(inputIndex).getSequenceNumber(), bos);
-            bos.write(hashOutputs);
-            writeInt32LE(this.vLockTime.rawValue(), bos);
-            writeInt32LE(0x000000ff & sigHashType, bos);
-        } catch (IOException e) {
-            throw new RuntimeException(e);  // Cannot happen.
+            hashPrevouts = Sha256Hash.wrapReversed(Sha256Hash.hash(bufHashPrevouts.array()));
         }
 
-        return Sha256Hash.of(bos.toByteArray());
+        if (!anyoneCanPay && signAll) {
+            ByteBuffer bufSequence = ByteBuffer.allocate(this.inputs.size() * 4);
+            for (TransactionInput input : this.inputs) {
+                writeInt32LE(input.getSequenceNumber(), bufSequence);
+            }
+            hashSequence = Sha256Hash.wrapReversed(Sha256Hash.hash(bufSequence.array()));
+        }
+
+        if (signAll) {
+            ByteBuffer bufHashOutputs = ByteBuffer.allocate(this.outputs.stream().mapToInt(
+                    output -> Coin.BYTES + Buffers.lengthPrefixedBytesSize(output.getScriptBytes())
+            ).sum());
+            for (TransactionOutput output : this.outputs) {
+                output.getValue().write(bufHashOutputs);
+                Buffers.writeLengthPrefixedBytes(bufHashOutputs, output.getScriptBytes());
+            }
+            hashOutputs = Sha256Hash.wrapReversed(Sha256Hash.hash(bufHashOutputs.array()));
+        } else if (basicSigHashType == SigHash.SINGLE.value && inputIndex < outputs.size()) {
+            TransactionOutput output = this.outputs.get(inputIndex);
+            byte[] scriptBytes = output.getScriptBytes();
+            ByteBuffer bufHashOutputs = ByteBuffer.allocate(Coin.BYTES +
+                    Buffers.lengthPrefixedBytesSize(scriptBytes));
+            output.getValue().write(bufHashOutputs);
+            Buffers.writeLengthPrefixedBytes(bufHashOutputs, scriptBytes);
+            hashOutputs = Sha256Hash.wrapReversed(Sha256Hash.hash(bufHashOutputs.array()));
+        }
+
+        ByteBuffer buf = ByteBuffer.allocate(4 + Sha256Hash.LENGTH * 3 + 4 +
+                Buffers.lengthPrefixedBytesSize(scriptCode) + Coin.BYTES + 4 + Sha256Hash.LENGTH + 4 + 4);
+        writeInt32LE(version, buf);
+        hashPrevouts.write(buf);
+        hashSequence.write(buf);
+        inputs.get(inputIndex).getOutpoint().hash().write(buf);
+        writeInt32LE(inputs.get(inputIndex).getOutpoint().index(), buf);
+        Buffers.writeLengthPrefixedBytes(buf, scriptCode);
+        prevValue.write(buf);
+        writeInt32LE(inputs.get(inputIndex).getSequenceNumber(), buf);
+        hashOutputs.write(buf);
+        writeInt32LE(this.vLockTime.rawValue(), buf);
+        writeInt32LE(0x000000ff & sigHashType, buf);
+        return Sha256Hash.onceOf(buf.array());
     }
 
     @Override
     public int messageSize() {
-        boolean useSegwit = hasWitnesses() && allowWitness(protocolVersion);
+        return messageSize(useSegwitSerialization());
+    }
+
+    private int messageSize(boolean useSegwitSerialization) {
         int size = 4; // version
-        if (useSegwit)
+        if (useSegwitSerialization)
             size += 2; // marker, flag
-        size += VarInt.sizeOf(inputs.size());
-        for (TransactionInput in : inputs)
-            size += in.getMessageSize();
-        size += VarInt.sizeOf(outputs.size());
-        for (TransactionOutput out : outputs)
-            size += out.getMessageSize();
-        if (useSegwit)
-            for (TransactionInput in : inputs)
-                size += in.getWitness().getMessageSize();
+        size += VarInt.sizeOf(inputs.size()) +
+                inputs.stream()
+                        .mapToInt(TransactionInput::messageSize)
+                        .sum() +
+                VarInt.sizeOf(outputs.size()) +
+                outputs.stream()
+                        .mapToInt(TransactionOutput::messageSize)
+                        .sum();
+        if (useSegwitSerialization)
+            size += inputs.stream()
+                    .mapToInt(in -> in.getWitness().messageSize())
+                    .sum();
         size += 4; // locktime
         return size;
     }
 
     @Override
-    protected void bitcoinSerializeToStream(OutputStream stream) throws IOException {
-        boolean useSegwit = hasWitnesses() && allowWitness(protocolVersion);
-        bitcoinSerializeToStream(stream, useSegwit);
+    public ByteBuffer write(ByteBuffer buf) throws BufferOverflowException {
+        write(buf, useSegwitSerialization());
+        return buf;
     }
 
     /**
@@ -1444,29 +1472,29 @@ public class Transaction extends BaseMessage {
      * <a href="https://en.bitcoin.it/wiki/Protocol_documentation#tx">classic format</a>, depending on if segwit is
      * desired.
      */
-    protected void bitcoinSerializeToStream(OutputStream stream, boolean useSegwit) throws IOException {
+    protected void write(ByteBuffer buf, boolean useSegwitSerialization) throws BufferOverflowException {
         // version
-        writeInt32LE(version, stream);
+        writeInt32LE(version, buf);
         // marker, flag
-        if (useSegwit) {
-            stream.write(0);
-            stream.write(1);
+        if (useSegwitSerialization) {
+            buf.put((byte) 0);
+            buf.put((byte) 1);
         }
         // txin_count, txins
-        stream.write(VarInt.of(inputs.size()).serialize());
+        VarInt.of(inputs.size()).write(buf);
         for (TransactionInput in : inputs)
-            stream.write(in.serialize());
+            in.write(buf);
         // txout_count, txouts
-        stream.write(VarInt.of(outputs.size()).serialize());
+        VarInt.of(outputs.size()).write(buf);
         for (TransactionOutput out : outputs)
-            stream.write(out.serialize());
-        // script_witnisses
-        if (useSegwit) {
+            out.write(buf);
+        // script_witnesses
+        if (useSegwitSerialization) {
             for (TransactionInput in : inputs)
-                stream.write(in.getWitness().serialize());
+                in.getWitness().write(buf);
         }
         // lock_time
-        writeInt32LE(vLockTime.rawValue(), stream);
+        writeInt32LE(vLockTime.rawValue(), buf);
     }
 
     /**
@@ -1506,6 +1534,7 @@ public class Transaction extends BaseMessage {
             log.warn("You are setting the lock time on a transaction but none of the inputs have non-default sequence numbers. This will not do what you expect!");
         }
         this.vLockTime = LockTime.of(lockTime);
+        invalidateCachedTxIds();
     }
 
     public long getVersion() {
@@ -1514,6 +1543,7 @@ public class Transaction extends BaseMessage {
 
     public void setVersion(int version) {
         this.version = version;
+        invalidateCachedTxIds();
     }
 
     /** Returns an unmodifiable view of all inputs. */
@@ -1527,21 +1557,17 @@ public class Transaction extends BaseMessage {
     }
 
     /**
-     * <p>Returns the list of transacion outputs, whether spent or unspent, that match a wallet by address or that are
+     * <p>Returns the list of transaction outputs, whether spent or unspent, that match a wallet by address or that are
      * watched by a wallet, i.e., transaction outputs whose script's address is controlled by the wallet and transaction
      * outputs whose script is watched by the wallet.</p>
      *
      * @param transactionBag The wallet that controls addresses and watches scripts.
      * @return linked list of outputs relevant to the wallet in this transaction
+     * @deprecated Use {@link TransactionBag#getWalletOutputs(Transaction)}
      */
+    @Deprecated
     public List<TransactionOutput> getWalletOutputs(TransactionBag transactionBag){
-        List<TransactionOutput> walletOutputs = new LinkedList<>();
-        for (TransactionOutput o : outputs) {
-            if (!o.isMineOrWatched(transactionBag)) continue;
-            walletOutputs.add(o);
-        }
-
-        return walletOutputs;
+        return transactionBag.getWalletOutputs(this);
     }
 
     /** Randomly re-orders the transaction outputs: good for privacy */
@@ -1560,7 +1586,7 @@ public class Transaction extends BaseMessage {
     }
 
     /**
-     * Gets the output the gihven outpoint is referring to. Note the output must belong to this transaction, or else
+     * Gets the output the given outpoint is referring to. Note the output must belong to this transaction, or else
      * an {@link IllegalArgumentException} will occur.
      *
      * @param outpoint outpoint referring to the output to get
@@ -1568,7 +1594,7 @@ public class Transaction extends BaseMessage {
      */
     public TransactionOutput getOutput(TransactionOutPoint outpoint) {
         checkArgument(outpoint.hash().equals(this.getTxId()), () ->
-                "outpoint poins to a different transaction");
+                "outpoint points to a different transaction");
         return getOutput(outpoint.index());
     }
 
@@ -1577,21 +1603,13 @@ public class Transaction extends BaseMessage {
      * referenced by the implicit {@link Context}.
      */
     public TransactionConfidence getConfidence() {
-        return getConfidence(Context.get());
-    }
-
-    /**
-     * Returns the confidence object for this transaction from the {@link TxConfidenceTable}
-     * referenced by the given {@link Context}.
-     */
-    public TransactionConfidence getConfidence(Context context) {
-        return getConfidence(context.getConfidenceTable());
+        return getConfidence(Context.get().getConfidenceTable());
     }
 
     /**
      * Returns the confidence object for this transaction from the {@link TxConfidenceTable}
      */
-    public TransactionConfidence getConfidence(TxConfidenceTable table) {
+    TransactionConfidence getConfidence(TxConfidenceTable table) {
         if (confidence == null)
             confidence = table.getOrCreate(getTxId()) ;
         return confidence;
@@ -1668,7 +1686,7 @@ public class Transaction extends BaseMessage {
      * <p>A transaction is time-locked if at least one of its inputs is non-final and it has a lock time. A transaction can
      * also have a relative lock time which this method doesn't tell. Use {@link #hasRelativeLockTime()} to find out.</p>
      *
-     * <p>To check if this transaction is final at a given height and time, see {@link Transaction#isFinal(int, long)}
+     * <p>To check if this transaction is final at a given height and time, see {@link Transaction#isFinal(int, Instant)}
      * </p>
      */
     public boolean isTimeLocked() {
@@ -1714,9 +1732,9 @@ public class Transaction extends BaseMessage {
      * <p>Note that currently the replacement feature is disabled in Bitcoin Core and will need to be
      * re-activated before this functionality is useful.</p>
      */
-    public boolean isFinal(int height, long blockTimeSeconds) {
+    public boolean isFinal(int height, Instant blockTime) {
         LockTime locktime = lockTime();
-        return locktime.rawValue() < (locktime instanceof HeightLock ? height : blockTimeSeconds) ||
+        return locktime.rawValue() < (locktime instanceof HeightLock ? height : blockTime.getEpochSecond()) ||
                 !isTimeLocked();
     }
 
@@ -1729,12 +1747,6 @@ public class Transaction extends BaseMessage {
         return locktime instanceof HeightLock ?
                 chain.estimateBlockTimeInstant(((HeightLock) locktime).blockHeight()) :
                 ((TimeLock) locktime).timestamp();
-    }
-
-    /** @deprecated use {@link #estimateUnlockTime(AbstractBlockChain)} */
-    @Deprecated
-    public Date estimateLockTime(AbstractBlockChain chain) {
-        return Date.from(estimateUnlockTime(chain));
     }
 
     /**
@@ -1837,13 +1849,5 @@ public class Transaction extends BaseMessage {
                 if (input.isCoinBase())
                     throw new VerificationException.UnexpectedCoinbaseInput();
         }
-    }
-
-    /**
-     * @deprecated use {@link #verify(Network, Transaction)}
-     */
-    @Deprecated
-    public static void verify(NetworkParameters params, Transaction tx) throws VerificationException {
-        verify(params.network(), tx);
     }
 }

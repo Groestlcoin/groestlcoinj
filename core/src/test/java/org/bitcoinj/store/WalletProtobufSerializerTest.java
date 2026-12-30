@@ -26,6 +26,7 @@ import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.base.Address;
 import org.bitcoinj.core.Block;
 import org.bitcoinj.core.BlockChain;
+import org.bitcoinj.core.TestBlocks;
 import org.bitcoinj.core.BlockTest;
 import org.bitcoinj.base.Coin;
 import org.bitcoinj.core.Context;
@@ -49,7 +50,7 @@ import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.DeterministicKeyChain;
 import org.bitcoinj.wallet.KeyChain;
 import org.bitcoinj.wallet.KeyChainGroup;
-import org.bitcoinj.wallet.Protos;
+import org.bitcoinj.protobuf.wallet.Protos;
 import org.bitcoinj.wallet.UnreadableWalletException;
 import org.bitcoinj.wallet.Wallet;
 import org.bitcoinj.wallet.WalletExtension;
@@ -104,8 +105,8 @@ public class WalletProtobufSerializerTest {
     @Before
     public void setUp() {
         BriefLogFormatter.initVerbose();
-        myWatchedKey = new ECKey();
-        myKey = new ECKey();
+        myWatchedKey = ECKey.random();
+        myKey = ECKey.random();
         myKey.setCreationTime(Instant.ofEpochSecond(123456789L));
         myAddress = myKey.toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
         myWallet = new Wallet(BitcoinNetwork.TESTNET, KeyChainGroup.builder(BitcoinNetwork.TESTNET).fromRandom(ScriptType.P2PKH).build());
@@ -124,7 +125,7 @@ public class WalletProtobufSerializerTest {
         ECKey foundKey = wallet1.findKeyFromPubKeyHash(myKey.getPubKeyHash(), null);
         assertArrayEquals(myKey.getPubKey(), foundKey.getPubKey());
         assertArrayEquals(myKey.getPrivKeyBytes(), foundKey.getPrivKeyBytes());
-        assertEquals(myKey.creationTime(), foundKey.creationTime());
+        assertEquals(myKey.getCreationTime(), foundKey.getCreationTime());
         assertEquals(mScriptCreationTime.truncatedTo(ChronoUnit.MILLIS),
                 wallet1.getWatchedScripts().get(0).creationTime().get());
         assertEquals(1, wallet1.getWatchedScripts().size());
@@ -148,7 +149,7 @@ public class WalletProtobufSerializerTest {
         Transaction t1copy = wallet1.getTransaction(t1.getTxId());
         assertArrayEquals(t1.serialize(), t1copy.serialize());
         assertEquals(2, t1copy.getConfidence().numBroadcastPeers());
-        assertNotNull(t1copy.getConfidence().lastBroadcastTime());
+        assertNotNull(t1copy.getConfidence().getLastBroadcastTime());
         assertEquals(TransactionConfidence.Source.NETWORK, t1copy.getConfidence().getSource());
         
         Protos.Wallet walletProto = new WalletProtobufSerializer().walletToProto(myWallet);
@@ -191,7 +192,9 @@ public class WalletProtobufSerializerTest {
         myWallet.receiveFromBlock(doubleSpends.t2, null, BlockChain.NewBlockType.BEST_CHAIN, 0);
         Wallet wallet1 = roundTrip(myWallet);
         assertEquals(1, wallet1.getTransactions(true).size());
+        assertNotNull(doubleSpends.t1);
         Transaction t1 = wallet1.getTransaction(doubleSpends.t1.getTxId());
+        assertNotNull(t1);
         assertEquals(ConfidenceType.DEAD, t1.getConfidence().getConfidenceType());
         assertEquals(Coin.ZERO, wallet1.getBalance());
 
@@ -202,7 +205,7 @@ public class WalletProtobufSerializerTest {
     @Test
     public void testKeys() throws Exception {
         for (int i = 0 ; i < 20 ; i++) {
-            myKey = new ECKey();
+            myKey = ECKey.random();
             myAddress = myKey.toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
             myWallet = Wallet.createDeterministic(BitcoinNetwork.TESTNET, ScriptType.P2PKH);
             myWallet.importKey(myKey);
@@ -246,10 +249,10 @@ public class WalletProtobufSerializerTest {
     public void testSequenceNumber() throws Exception {
         Wallet wallet = Wallet.createDeterministic(BitcoinNetwork.TESTNET, ScriptType.P2PKH);
         Transaction tx1 = createFakeTx(TESTNET.network(), Coin.COIN, wallet.currentReceiveAddress());
-        tx1.getInput(0).setSequenceNumber(TransactionInput.NO_SEQUENCE);
+        tx1.replaceInput(0, tx1.getInput(0).withSequence(TransactionInput.NO_SEQUENCE));
         wallet.receivePending(tx1, null);
         Transaction tx2 = createFakeTx(TESTNET.network(), Coin.COIN, wallet.currentReceiveAddress());
-        tx2.getInput(0).setSequenceNumber(TransactionInput.NO_SEQUENCE - 1);
+        tx2.replaceInput(0, tx2.getInput(0).withSequence(TransactionInput.NO_SEQUENCE - 1));
         wallet.receivePending(tx2, null);
         Wallet walletCopy = roundTrip(wallet);
         Transaction tx1copy = Objects.requireNonNull(walletCopy.getTransaction(tx1.getTxId()));
@@ -261,18 +264,18 @@ public class WalletProtobufSerializerTest {
     @Test
     public void testAppearedAtChainHeightDepthAndWorkDone() throws Exception {
         // Test the TransactionConfidence appearedAtChainHeight, depth and workDone field are stored.
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         BlockChain chain = new BlockChain(BitcoinNetwork.TESTNET, myWallet, new MemoryBlockStore(TESTNET.getGenesisBlock()));
 
         final ArrayList<Transaction> txns = new ArrayList<>(2);
         myWallet.addCoinsReceivedEventListener((wallet, tx, prevBalance, newBalance) -> txns.add(tx));
 
         // Start by building two blocks on top of the genesis block.
-        Block b1 = TESTNET.getGenesisBlock().createNextBlock(myAddress);
+        Block b1 = TestBlocks.createNextBlock(TESTNET.getGenesisBlock(), myAddress);
         BigInteger work1 = b1.getWork();
         assertTrue(work1.signum() > 0);
 
-        Block b2 = b1.createNextBlock(myAddress);
+        Block b2 = TestBlocks.createNextBlock(b1, myAddress);
         BigInteger work2 = b2.getWork();
         assertTrue(work2.signum() > 0);
 
@@ -342,7 +345,7 @@ public class WalletProtobufSerializerTest {
         ECKey foundKey = wallet1.findKeyFromPubKeyHash(myKey.getPubKeyHash(), null);
         assertArrayEquals(myKey.getPubKey(), foundKey.getPubKey());
         assertArrayEquals(myKey.getPrivKeyBytes(), foundKey.getPrivKeyBytes());
-        assertEquals(myKey.creationTime(), foundKey.creationTime());
+        assertEquals(myKey.getCreationTime(), foundKey.getCreationTime());
     }
 
     @Test
@@ -353,9 +356,9 @@ public class WalletProtobufSerializerTest {
         Wallet wallet2 = roundTrip(wallet);
         Wallet wallet3 = roundTrip(wallet2);
         assertEquals(xpub, wallet.getWatchingKey().serializePubB58(TESTNET.network()));
-        assertEquals(creationTime, wallet.getWatchingKey().creationTime().get());
-        assertEquals(creationTime, wallet2.getWatchingKey().creationTime().get());
-        assertEquals(creationTime, wallet3.getWatchingKey().creationTime().get());
+        assertEquals(creationTime, wallet.getWatchingKey().getCreationTime().get());
+        assertEquals(creationTime, wallet2.getWatchingKey().getCreationTime().get());
+        assertEquals(creationTime, wallet3.getWatchingKey().getCreationTime().get());
         assertEquals(creationTime, wallet.earliestKeyCreationTime());
         assertEquals(creationTime, wallet2.earliestKeyCreationTime());
         assertEquals(creationTime, wallet3.earliestKeyCreationTime());
@@ -376,9 +379,9 @@ public class WalletProtobufSerializerTest {
     @Test
     public void coinbaseTxns() throws Exception {
         // Covers issue 420 where the outpoint index of a coinbase tx input was being mis-serialized.
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
-        Block b = TESTNET.getGenesisBlock().createNextBlockWithCoinbase(Block.BLOCK_VERSION_GENESIS, myKey.getPubKey(), FIFTY_COINS, Block.BLOCK_HEIGHT_GENESIS);
-        Transaction coinbase = b.getTransactions().get(0);
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
+        Block b = TestBlocks.createNextBlockWithCoinbase(TESTNET.getGenesisBlock(), Block.BLOCK_VERSION_GENESIS, myKey.getPubKey(), FIFTY_COINS, Block.BLOCK_HEIGHT_GENESIS);
+        Transaction coinbase = b.transaction(0);
         assertTrue(coinbase.isCoinBase());
         BlockChain chain = new BlockChain(BitcoinNetwork.TESTNET, myWallet, new MemoryBlockStore(TESTNET.getGenesisBlock()));
         assertTrue(chain.add(b));
@@ -407,7 +410,7 @@ public class WalletProtobufSerializerTest {
             new WalletProtobufSerializer().readWallet(BitcoinNetwork.TESTNET, null, proto);
             fail();
         } catch (UnreadableWalletException e) {
-            assertTrue(e.getMessage().contains("mandatory"));
+            assertTrue(Objects.requireNonNull(e.getMessage()).contains("mandatory"));
         }
         Wallet wallet = new WalletProtobufSerializer().readWallet(BitcoinNetwork.TESTNET,
                 new WalletExtension[]{ new FooWalletExtension("com.whatever.required", true) },

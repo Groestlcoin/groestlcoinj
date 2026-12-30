@@ -1,7 +1,6 @@
 /*
  * Copyright 2011 Google Inc.
  * Copyright 2014 Andreas Schildbach
- * Copyright 2014-2016 the libsecp256k1 contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,9 +18,6 @@
 package org.bitcoinj.crypto;
 
 import com.google.common.base.MoreObjects;
-import org.bitcoin.NativeSecp256k1;
-import org.bitcoin.NativeSecp256k1Util;
-import org.bitcoin.Secp256k1Context;
 import org.bitcoinj.base.Address;
 import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.LegacyAddress;
@@ -29,14 +25,15 @@ import org.bitcoinj.base.Network;
 import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.SegwitAddress;
 import org.bitcoinj.base.Sha256Hash;
+import org.bitcoinj.base.internal.Buffers;
 import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.base.internal.ByteUtils;
-import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.base.VarInt;
 import org.bitcoinj.crypto.internal.CryptoUtils;
-import org.bitcoinj.crypto.utils.MessageVerifyUtils;
-import org.bitcoinj.wallet.Protos;
+import org.bitcoinj.base.internal.Secp256k1Constants;
 import org.bitcoinj.wallet.Wallet;
+import org.bouncycastle.asn1.ASN1Encodable;
+import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.ASN1InputStream;
 import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1OctetString;
@@ -45,7 +42,7 @@ import org.bouncycastle.asn1.ASN1TaggedObject;
 import org.bouncycastle.asn1.BERTags;
 import org.bouncycastle.asn1.DERBitString;
 import org.bouncycastle.asn1.DEROctetString;
-import org.bouncycastle.asn1.DERSequenceGenerator;
+import org.bouncycastle.asn1.DERSequence;
 import org.bouncycastle.asn1.DERTaggedObject;
 import org.bouncycastle.asn1.DLSequence;
 import org.bouncycastle.asn1.x9.X9ECParameters;
@@ -66,20 +63,22 @@ import org.bouncycastle.math.ec.FixedPointCombMultiplier;
 import org.bouncycastle.math.ec.FixedPointUtil;
 import org.bouncycastle.math.ec.custom.sec.SecP256K1Curve;
 import org.bouncycastle.util.Properties;
-import org.bouncycastle.util.encoders.Base64;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.SignatureException;
+import java.security.interfaces.ECPublicKey;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.Objects;
 import java.util.Optional;
@@ -88,40 +87,41 @@ import static org.bitcoinj.base.internal.Preconditions.checkArgument;
 import static org.bitcoinj.base.internal.Preconditions.checkState;
 
 /**
- * <p>Represents an elliptic curve public and (optionally) private key, usable for digital signatures but not encryption.
+ * Represents an elliptic curve public and (optionally) private key, usable for digital signatures but not encryption.
  * Creating a new ECKey with the empty constructor will generate a new random keypair. Other static methods can be used
  * when you already have the public or private parts. If you create a key with only the public part, you can check
- * signatures but not create them.</p>
- *
- * <p>ECKey also provides access to Bitcoin Core compatible text message signing, as accessible via the UI or JSON-RPC.
+ * signatures but not create them.
+ * <p>
+ * ECKey also provides access to Bitcoin Core compatible text message signing, as accessible via the UI or JSON-RPC.
  * This is slightly different to signing raw bytes - if you want to sign your own data and it won't be exposed as
- * text to people, you don't want to use this. If in doubt, ask on the mailing list.</p>
- *
- * <p>The ECDSA algorithm supports <i>key recovery</i> in which a signature plus a couple of discriminator bits can
+ * text to people, you don't want to use this.
+ * <p>
+ * The ECDSA algorithm supports <i>key recovery</i> in which a signature plus a couple of discriminator bits can
  * be reversed to find the public key used to calculate it. This can be convenient when you have a message and a
- * signature and want to find out who signed it, rather than requiring the user to provide the expected identity.</p>
- *
- * <p>This class supports a variety of serialization forms. The methods that accept/return byte arrays serialize
+ * signature and want to find out who signed it, rather than requiring the user to provide the expected identity.
+ * <p>
+ * This class supports a variety of serialization forms. The methods that accept/return byte arrays serialize
  * private keys as raw byte arrays and public keys using the SEC standard byte encoding for public keys. Signatures
- * are encoded using ASN.1/DER inside the Bitcoin protocol.</p>
- *
- * <p>A key can be <i>compressed</i> or <i>uncompressed</i>. This refers to whether the public key is represented
+ * are encoded using ASN.1/DER inside the Bitcoin protocol.
+ * <p>
+ * A key can be <i>compressed</i> or <i>uncompressed</i>. This refers to whether the public key is represented
  * when encoded into bytes as an (x, y) coordinate on the elliptic curve, or whether it's represented as just an X
- * co-ordinate and an extra byte that carries a sign bit. With the latter form the Y coordinate can be calculated
- * dynamically, however, <b>because the binary serialization is different the address of a key changes if its
- * compression status is changed</b>. If you deviate from the defaults it's important to understand this: money sent
- * to a compressed version of the key will have a different address to the same key in uncompressed form. Whether
- * a public key is compressed or not is recorded in the SEC binary serialisation format, and preserved in a flag in
+ * coordinate and an extra byte that carries a sign bit. With the latter form the Y coordinate can be calculated
+ * dynamically. However, <b>the binary serialization is different</b>. And <b>for non-HD {@link LegacyAddress} the address of
+ * a key depends upon its compression status</b>. HD Legacy Addresses always use compressed public keys.
+ * If you deviate from the defaults it's important to understand this: money sent
+ * to a compressed version of the key will have a different address from the same key in uncompressed form. Whether
+ * a public key is compressed or not is recorded in the SEC binary serialization format, and preserved in a flag in
  * this class so round-tripping preserves state. Unless you're working with old software or doing unusual things, you
- * can usually ignore the compressed/uncompressed distinction.</p>
+ * can usually ignore the compressed/uncompressed distinction.
  */
-public class ECKey implements EncryptableItem {
+public class ECKey implements EncryptableItem, ECPublicKey {
     private static final Logger log = LoggerFactory.getLogger(ECKey.class);
     // Note: this can be replaced with Arrays.compareUnsigned(a, b) once we require Java 9
     private static final Comparator<byte[]> LEXICOGRAPHICAL_COMPARATOR = ByteUtils.arrayUnsignedComparator();
 
     /** Sorts oldest keys first, newest last. */
-    public static final Comparator<ECKey> AGE_COMPARATOR = Comparator.comparing(ecKey -> ecKey.creationTime().orElse(Instant.EPOCH));
+    public static final Comparator<ECKey> AGE_COMPARATOR = Comparator.comparing(ecKey -> ecKey.getCreationTime().orElse(Instant.EPOCH));
 
     /** Compares by extracting pub key as a {@code byte[]} and using a lexicographic comparator */
     public static final Comparator<ECKey> PUBKEY_COMPARATOR = Comparator.comparing(ECKey::getPubKey, LEXICOGRAPHICAL_COMPARATOR);
@@ -130,15 +130,25 @@ public class ECKey implements EncryptableItem {
     private static final X9ECParameters CURVE_PARAMS = CustomNamedCurves.getByName("secp256k1");
 
     /** The parameters of the secp256k1 curve that Bitcoin uses. */
-    public static final ECDomainParameters CURVE;
+    private static final ECDomainParameters CURVE;
 
     /**
-     * Equal to CURVE.getN().shiftRight(1), used for canonicalising the S value of a signature. If you aren't
+     * Return EC parameters for the SECP256K1 curve, in a Bouncy Castle type.
+     * Note that we are migrating to using the built-in JDK types for EC parameters,
+     * so we anticipate this method will be deprecated in the near future.
+     * @return Elliptic Curve Domain Parameters (Bouncy Castle)
+     */
+    static ECDomainParameters ecDomainParameters() {
+        return CURVE;
+    }
+
+    /**
+     * Equal to CURVE.getN().shiftRight(1), used for canonicalizing the S value of a signature. If you aren't
      * sure what this is about, you can ignore it.
      */
-    public static final BigInteger HALF_CURVE_ORDER;
+    static final BigInteger HALF_CURVE_ORDER;
 
-    private static final SecureRandom secureRandom;
+    private static final SecureRandom SECURE_RANDOM;
 
     static {
         // Tell Bouncy Castle to precompute data that's needed during secp256k1 calculations.
@@ -146,34 +156,62 @@ public class ECKey implements EncryptableItem {
         CURVE = new ECDomainParameters(CURVE_PARAMS.getCurve(), CURVE_PARAMS.getG(), CURVE_PARAMS.getN(),
                 CURVE_PARAMS.getH());
         HALF_CURVE_ORDER = CURVE_PARAMS.getN().shiftRight(1);
-        secureRandom = new SecureRandom();
+        SECURE_RANDOM = new SecureRandom();
     }
 
     // The two parts of the key. If "pub" is set but not "priv", we can only verify signatures, not make them.
-    @Nullable protected final BigInteger priv;  // A field element.
-    protected final LazyECPoint pub;
+    @Nullable private final BigInteger priv;  // A field element.
+    private final ECPoint pub;
+    private final boolean compressed;
 
     // Creation time of the key, or null if the key was deserialized from a version that did
     // not have this field.
-    @Nullable protected Instant creationTime = null;
+    @Nullable private Instant creationTime = null;
 
-    protected KeyCrypter keyCrypter;
-    protected EncryptedData encryptedPrivateKey;
+    @Nullable protected final KeyCrypter keyCrypter;
+    @Nullable protected final EncryptedData encryptedPrivateKey;
 
-    private byte[] pubKeyHash;
+    private byte @Nullable [] pubKeyHash;
 
     /**
-     * Generates an entirely new keypair. Point compression is used so the resulting public key will be 33 bytes
-     * (32 for the co-ordinate and 1 byte to represent the y bit).
+     * Generates an entirely random, new keypair.
+     * <p>
+     * Point compression is used so the resulting public key will be 33 bytes.
+     *
+     * @return random keypair
      */
-    public ECKey() {
-        this(secureRandom);
+    public static ECKey random() {
+        return random(SECURE_RANDOM);
     }
 
     /**
-     * Generates an entirely new keypair with the given {@link SecureRandom} object. Point compression is used so the
-     * resulting public key will be 33 bytes (32 for the co-ordinate and 1 byte to represent the y bit).
+     * Generates a random, new keypair. The entropy is generated by the given RNG.
+     * <p>
+     * Point compression is used so the resulting public key will be 33 bytes.
+     *
+     * @param secureRandom RNG to generate entropy by
+     * @return random keypair
      */
+    public static ECKey random(SecureRandom secureRandom) {
+        return new ECKey(secureRandom);
+    }
+
+    /** @deprecated use {@link #random()} */
+    @Deprecated
+    public ECKey() {
+        this(SECURE_RANDOM);
+    }
+
+    /**
+     * Constructs a random, new keypair. The entropy is generated by the given RNG.
+     * <p>
+     * Point compression is used so the resulting public key will be 33 bytes (32 for the co-ordinate and 1 byte to
+     * represent the y bit).
+     *
+     * @deprecated use {@link #random(SecureRandom)}
+     * @param secureRandom RNG to generate entropy by
+     */
+    @Deprecated
     public ECKey(SecureRandom secureRandom) {
         ECKeyPairGenerator generator = new ECKeyPairGenerator();
         ECKeyGenerationParameters keygenParams = new ECKeyGenerationParameters(CURVE, secureRandom);
@@ -182,32 +220,89 @@ public class ECKey implements EncryptableItem {
         ECPrivateKeyParameters privParams = (ECPrivateKeyParameters) keypair.getPrivate();
         ECPublicKeyParameters pubParams = (ECPublicKeyParameters) keypair.getPublic();
         priv = privParams.getD();
-        pub = new LazyECPoint(pubParams.getQ(), true);
+        pub = pubParams.getQ();
+        compressed = true;
         creationTime = TimeUtils.currentTime().truncatedTo(ChronoUnit.SECONDS);
-    }
-
-    protected ECKey(@Nullable BigInteger priv, ECPoint pub, boolean compressed) {
-        this(priv, new LazyECPoint(Objects.requireNonNull(pub), compressed));
-    }
-
-    protected ECKey(@Nullable BigInteger priv, LazyECPoint pub) {
-        if (priv != null) {
-            checkArgument(priv.bitLength() <= 32 * 8, () ->
-                    "private key exceeds 32 bytes: " + priv.bitLength() + " bits");
-            // Try and catch buggy callers or bad key imports, etc. Zero and one are special because these are often
-            // used as sentinel values and because scripting languages have a habit of auto-casting true and false to
-            // 1 and 0 or vice-versa. Type confusion bugs could therefore result in private keys with these values.
-            checkArgument(!priv.equals(BigInteger.ZERO));
-            checkArgument(!priv.equals(BigInteger.ONE));
-        }
-        this.priv = priv;
-        this.pub = Objects.requireNonNull(pub);
+        encryptedPrivateKey = null;
+        keyCrypter = null;
     }
 
     /**
-     * Construct an ECKey from an ASN.1 encoded private key. These are produced by OpenSSL and stored by Bitcoin
-     * Core in its wallet. Note that this is slow because it requires an EC point multiply.
+     * Construct an ECKey.
+     * @param priv optional private key
+     * @param pub a serialized point
      */
+    private ECKey(@Nullable BigInteger priv, byte[] pub) {
+        this(priv, decodeToBCPoint(pub), isPubKeyCompressed(pub));
+    }
+
+    /**
+     * ECKey canonical constructor.
+     * @param priv optional private key
+     * @param pub a Bouncy Castle point
+     * @param compressed whether to generate addresses using compressed serialization.
+     */
+    private ECKey(@Nullable BigInteger priv, ECPoint pub, boolean compressed) {
+        if (priv != null) {
+            checkPrivateKey(priv);
+        }
+        this.priv = priv;
+        this.pub = Objects.requireNonNull(pub);
+        this.compressed = compressed;
+        this.encryptedPrivateKey = null;
+        this.keyCrypter = null;
+    }
+
+    /**
+     * Deterministic ECKey canonical constructor.
+     * @param pub a Bouncy Castle point
+     * @param encryptedPrivateKey encrypted private key
+     * @param keyCrypter key crypter
+     */
+    protected ECKey(@Nullable BigInteger priv, ECPoint pub, @Nullable EncryptedData encryptedPrivateKey, @Nullable KeyCrypter keyCrypter) {
+        checkArgument(priv == null || encryptedPrivateKey == null, () ->
+                "priv and encryptedPrivateKey can't be set together");
+        checkArgument((encryptedPrivateKey == null) == (keyCrypter == null), () ->
+                "encryptedPrivateKey and keyCrypter must be set together");
+        if (priv != null) {
+            checkPrivateKey(priv);
+        }
+        this.priv = priv;
+        this.pub = Objects.requireNonNull(pub);
+        this.compressed = true;
+        this.encryptedPrivateKey = encryptedPrivateKey;
+        this.keyCrypter = keyCrypter;
+    }
+
+    /**
+     * ECKey encrypted canonical constructor.
+     * @param pub a Bouncy Castle point
+     * @param compressed whether to generate addresses using compressed serialization.
+     * @param encryptedPrivateKey encrypted private key
+     * @param keyCrypter key crypter
+     */
+    private ECKey(ECPoint pub, boolean compressed, EncryptedData encryptedPrivateKey, KeyCrypter keyCrypter) {
+        this.priv = null;
+        this.pub = Objects.requireNonNull(pub);
+        this.compressed = compressed;
+        this.encryptedPrivateKey = Objects.requireNonNull(encryptedPrivateKey);
+        this.keyCrypter = Objects.requireNonNull(keyCrypter);
+    }
+
+    private static void checkPrivateKey(BigInteger priv) {
+        checkArgument(priv.bitLength() <= 32 * 8, () ->
+                "private key exceeds 32 bytes: " + priv.bitLength() + " bits");
+        // Try and catch buggy callers or bad key imports, etc. Zero and one are special because these are often
+        // used as sentinel values and because scripting languages have a habit of auto-casting true and false to
+        // 1 and 0 or vice-versa. Type confusion bugs could therefore result in private keys with these values.
+        checkArgument(!priv.equals(BigInteger.ZERO));
+        checkArgument(!priv.equals(BigInteger.ONE));
+    }
+
+    /**
+     * Construct an ECKey from an ASN.1 encoded private key.
+     */
+    @Deprecated
     public static ECKey fromASN1(byte[] asn1privkey) {
         return extractKeyFromASN1(asn1privkey);
     }
@@ -225,8 +320,8 @@ public class ECKey implements EncryptableItem {
      * @param compressed Determines whether the resulting ECKey will use a compressed encoding for the public key.
      */
     public static ECKey fromPrivate(BigInteger privKey, boolean compressed) {
-        ECPoint point = publicPointFromPrivate(privKey);
-        return new ECKey(privKey, new LazyECPoint(point, compressed));
+        ECPoint point = publicBCPointFromPrivate(privKey);
+        return new ECKey(privKey, point, compressed);
     }
 
     /**
@@ -263,7 +358,7 @@ public class ECKey implements EncryptableItem {
     public static ECKey fromPrivateAndPrecalculatedPublic(byte[] priv, byte[] pub) {
         Objects.requireNonNull(priv);
         Objects.requireNonNull(pub);
-        return new ECKey(ByteUtils.bytesToBigInteger(priv), new LazyECPoint(CURVE.getCurve(), pub));
+        return new ECKey(ByteUtils.bytesToBigInteger(priv), pub);
     }
 
     /**
@@ -279,7 +374,7 @@ public class ECKey implements EncryptableItem {
      * The compression state of pub will be preserved.
      */
     public static ECKey fromPublicOnly(byte[] pub) {
-        return new ECKey(null, new LazyECPoint(CURVE.getCurve(), pub));
+        return new ECKey(null, pub);
     }
 
     public static ECKey fromPublicOnly(ECKey key) {
@@ -288,13 +383,13 @@ public class ECKey implements EncryptableItem {
 
     /**
      * Returns a copy of this key, but with the public point represented in uncompressed form. Normally you would
-     * never need this: it's for specialised scenarios or when backwards compatibility in encoded form is necessary.
+     * never need this: it's for specialized scenarios or when backwards compatibility in encoded form is necessary.
      */
     public ECKey decompress() {
-        if (!pub.isCompressed())
+        if (!this.isCompressed())
             return this;
         else
-            return new ECKey(priv, new LazyECPoint(pub.get(), false));
+            return new ECKey(priv, pub, false);
     }
 
     /**
@@ -303,10 +398,16 @@ public class ECKey implements EncryptableItem {
      * unusable for signing unless a decryption key is supplied.
      */
     public static ECKey fromEncrypted(EncryptedData encryptedPrivateKey, KeyCrypter crypter, byte[] pubKey) {
-        ECKey key = fromPublicOnly(pubKey);
-        key.encryptedPrivateKey = Objects.requireNonNull(encryptedPrivateKey);
-        key.keyCrypter = Objects.requireNonNull(crypter);
-        return key;
+        return new ECKey(decodeToBCPoint(pubKey), isPubKeyCompressed(pubKey), encryptedPrivateKey, crypter);
+    }
+
+    /**
+     * Get nullable private key as {@link BigInteger}. Similar to
+     * {@link java.security.interfaces.ECPrivateKey#getS()}, but return null if private key is not available.
+     * @return private key or {@code null} if not available
+     */
+    protected @Nullable BigInteger getNullableS() {
+        return priv;
     }
 
     /**
@@ -332,47 +433,53 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * Output this ECKey as an ASN.1 encoded private key, as understood by OpenSSL or used by Bitcoin Core
-     * in its wallet storage format.
+     * Output this ECKey as an ASN.1 encoded private key.
      * @throws ECKey.MissingPrivateKeyException if the private key is missing or encrypted.
      */
+    @Deprecated
     public byte[] toASN1() {
         try {
             byte[] privKeyBytes = getPrivKeyBytes();
-            ByteArrayOutputStream baos = new ByteArrayOutputStream(400);
-
             // ASN1_SEQUENCE(EC_PRIVATEKEY) = {
             //   ASN1_SIMPLE(EC_PRIVATEKEY, version, LONG),
             //   ASN1_SIMPLE(EC_PRIVATEKEY, privateKey, ASN1_OCTET_STRING),
             //   ASN1_EXP_OPT(EC_PRIVATEKEY, parameters, ECPKPARAMETERS, 0),
             //   ASN1_EXP_OPT(EC_PRIVATEKEY, publicKey, ASN1_BIT_STRING, 1)
             // } ASN1_SEQUENCE_END(EC_PRIVATEKEY)
-            DERSequenceGenerator seq = new DERSequenceGenerator(baos);
-            seq.addObject(new ASN1Integer(1)); // version
-            seq.addObject(new DEROctetString(privKeyBytes));
-            seq.addObject(new DERTaggedObject(0, CURVE_PARAMS.toASN1Primitive()));
-            seq.addObject(new DERTaggedObject(1, new DERBitString(getPubKey())));
-            seq.close();
-            return baos.toByteArray();
+            return new DERSequence(new ASN1Encodable[] {
+                    new ASN1Integer(1),   // version
+                    new DEROctetString(privKeyBytes),
+                    new DERTaggedObject(0, CURVE_PARAMS.toASN1Primitive()),
+                    new DERTaggedObject(1, new DERBitString(getPubKey()))}
+            ).getEncoded(ASN1Encoding.DER);
         } catch (IOException e) {
             throw new RuntimeException(e);  // Cannot happen, writing to memory stream.
         }
     }
 
     /**
-     * Returns public key bytes from the given private key. To convert a byte array into a BigInteger,
-     * use {@link ByteUtils#bytesToBigInteger(byte[])}
+     * Returns public key bytes from the given private key.
      */
     public static byte[] publicKeyFromPrivate(BigInteger privKey, boolean compressed) {
-        ECPoint point = publicPointFromPrivate(privKey);
+        ECPoint point = publicBCPointFromPrivate(privKey);
         return point.getEncoded(compressed);
     }
 
     /**
-     * Returns public key point from the given private key. To convert a byte array into a BigInteger,
-     * use {@link ByteUtils#bytesToBigInteger(byte[])}
+     * Returns public key point from the given private key.
+     * @deprecated Avoid unnecessary use of Bouncy Castle {@code ECPoint}.
      */
+    @Deprecated
     public static ECPoint publicPointFromPrivate(BigInteger privKey) {
+        return publicBCPointFromPrivate(privKey);
+    }
+
+    /**
+     * Returns a Bouncy Castle public key point from the given private key.
+     * @param privKey secp256k1 private key
+     * @return The public key as a Bouncy Castle point
+     */
+    static ECPoint publicBCPointFromPrivate(BigInteger privKey) {
         /*
          * TODO: FixedPointCombMultiplier currently doesn't support scalars longer than the group order,
          * but that could change in future versions.
@@ -383,10 +490,43 @@ public class ECKey implements EncryptableItem {
         return new FixedPointCombMultiplier().multiply(CURVE.getG(), privKey);
     }
 
+    /**
+     * Convert a Bouncy Castle ECPoint to a Java Cryptography ECPoint. For internal use only.
+     * @param bcPoint A Bouncy Castle ECPoint
+     * @return a Java Cryptography ECPoint
+     */
+    static java.security.spec.ECPoint toJCPoint(ECPoint bcPoint) {
+        return bcPoint.isInfinity()
+                ? java.security.spec.ECPoint.POINT_INFINITY
+                : new java.security.spec.ECPoint(
+                    bcPoint.normalize().getAffineXCoord().toBigInteger(),
+                    bcPoint.normalize().getAffineYCoord().toBigInteger());
+    }
+
+    /**
+     * Convert a Java Cryptography ECPoint to a Bouncy Castle ECPoint. For internal use only.
+     * @param jcPoint a Java Cryptography ECPoint
+     * @return a Bouncy Castle ECPoint
+     */
+    static ECPoint toBCPoint(java.security.spec.ECPoint jcPoint) {
+        return jcPoint == java.security.spec.ECPoint.POINT_INFINITY
+                ? CURVE.getCurve().getInfinity()
+                : CURVE.getCurve().createPoint(jcPoint.getAffineX(), jcPoint.getAffineY());
+    }
+
+    /**
+     * Decode (parse) a serialized public key. For internal use only.
+     * @param pubBytes serialized public key (compressed or uncompressed)
+     * @return a Bouncy Castle ECPoint
+     */
+    public static ECPoint decodeToBCPoint(byte[] pubBytes) {
+        return CURVE.getCurve().decodePoint(pubBytes);
+    }
+
     /** Gets the hash160 form of the public key (as seen in addresses). */
     public byte[] getPubKeyHash() {
         if (pubKeyHash == null)
-            pubKeyHash = CryptoUtils.sha256hash160(this.pub.getEncoded());
+            pubKeyHash = CryptoUtils.sha256hash160(getEncoded());
         return pubKeyHash;
     }
 
@@ -395,12 +535,12 @@ public class ECKey implements EncryptableItem {
      * as the pubKeyHash/address.
      */
     public byte[] getPubKey() {
-        return pub.getEncoded();
+        return getEncoded();
     }
 
     /** Gets the public key in the form of an elliptic curve point object from Bouncy Castle. */
     public ECPoint getPubKeyPoint() {
-        return pub.get();
+        return pub;
     }
 
     /**
@@ -419,9 +559,16 @@ public class ECKey implements EncryptableItem {
      * Returns whether this key is using the compressed form or not. Compressed pubkeys are only 33 bytes, not 64.
      */
     public boolean isCompressed() {
-        return pub.isCompressed();
+        return compressed;
     }
 
+    /**
+     * Return an address that can receive outputs spendable with a signature from this key.
+     * @param scriptType A supported script type. ({@link ScriptType#P2PKH} or {@link ScriptType#P2WPKH})
+     * @param network Network type used to encode the address.
+     * @return address for this key.
+     * @throws IllegalArgumentException if unsupported script type or if key is uncompressed and {@code ScriptType.P2WPKH}.
+     */
     public Address toAddress(ScriptType scriptType, Network network) {
         if (scriptType == ScriptType.P2PKH) {
             return LegacyAddress.fromPubKeyHash(network, this.getPubKeyHash());
@@ -435,9 +582,10 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * Groups the two components that make up a signature, and provides a way to encode to DER form, which is
-     * how ECDSA signatures are represented when embedded in other data structures in the Bitcoin protocol. The raw
-     * components can be useful for doing further EC maths on them.
+     * Groups the two components {@code R} and {@code S} that make up an ECDSA signature. ECDSA signatures can be
+     * serialized to DER encoding with {@link ECDSASignature#encodeToDER()}, which is the standard encoding for
+     * ECDSA signatures in the Bitcoin protocol. The raw {@code R} and {@code S} components can be useful for doing
+     * further EC math on them.
      */
     public static class ECDSASignature {
         /** The two components of the signature. */
@@ -486,7 +634,7 @@ public class ECKey implements EncryptableItem {
          */
         public byte[] encodeToDER() {
             try {
-                return derByteStream().toByteArray();
+                return new DERSequence(new ASN1Integer(r), new ASN1Integer(s)).getEncoded(ASN1Encoding.DER);
             } catch (IOException e) {
                 throw new RuntimeException(e);  // Cannot happen.
             }
@@ -496,13 +644,14 @@ public class ECKey implements EncryptableItem {
          * @throws SignatureDecodeException if the signature is unparseable in some way.
          */
         public static ECDSASignature decodeFromDER(byte[] bytes) throws SignatureDecodeException {
-            ASN1InputStream decoder = null;
             try {
                 // BouncyCastle by default is strict about parsing ASN.1 integers. We relax this check, because some
                 // Bitcoin signatures would not parse.
                 Properties.setThreadOverride("org.bouncycastle.asn1.allow_unsafe_integer", true);
-                decoder = new ASN1InputStream(bytes);
-                final ASN1Primitive seqObj = decoder.readObject();
+                final ASN1Primitive seqObj;
+                try (ASN1InputStream decoder = new ASN1InputStream(bytes)) {
+                    seqObj = decoder.readObject();
+                }
                 if (seqObj == null)
                     throw new SignatureDecodeException("Reached past end of ASN.1 stream.");
                 if (!(seqObj instanceof DLSequence))
@@ -521,19 +670,17 @@ public class ECKey implements EncryptableItem {
             } catch (IOException e) {
                 throw new SignatureDecodeException(e);
             } finally {
-                if (decoder != null)
-                    try { decoder.close(); } catch (IOException x) {}
                 Properties.removeThreadOverride("org.bouncycastle.asn1.allow_unsafe_integer");
             }
         }
 
+        /**
+         * @deprecated Use {@link #encodeToDER()}}
+         */
+        @Deprecated
         protected ByteArrayOutputStream derByteStream() throws IOException {
-            // Usually 70-72 bytes.
             ByteArrayOutputStream bos = new ByteArrayOutputStream(72);
-            DERSequenceGenerator seq = new DERSequenceGenerator(bos);
-            seq.addObject(new ASN1Integer(r));
-            seq.addObject(new ASN1Integer(s));
-            seq.close();
+            bos.write(encodeToDER());
             return bos;
         }
 
@@ -552,10 +699,10 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * Signs the given hash and returns the R and S components as BigIntegers. In the Bitcoin protocol, they are
-     * usually encoded using ASN.1 format, so you want {@link ECKey.ECDSASignature#toASN1()}
-     * instead. However sometimes the independent components can be useful, for instance, if you're going to do
-     * further EC maths on them.
+     * Create an {@link ECDSASignature} by signing a message.
+     *
+     * @param input hash of message to sign
+     * @return ECDSA signature
      * @throws KeyCrypterException if this ECKey doesn't have a private part.
      */
     public ECDSASignature sign(Sha256Hash input) throws KeyCrypterException {
@@ -563,12 +710,10 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * Signs the given hash and returns the R and S components as BigIntegers. In the Bitcoin protocol, they are
-     * usually encoded using DER format, so you want {@link ECKey.ECDSASignature#encodeToDER()}
-     * instead. However sometimes the independent components can be useful, for instance, if you're doing to do further
-     * EC maths on them.
+     * Create an {@link ECDSASignature} by signing a message.
      *
      * @param aesKey The AES key to use for decryption of the private key. If null then no decryption is required.
+     * @return ECDSA signature
      * @throws KeyCrypterException if there's something wrong with aesKey.
      * @throws ECKey.MissingPrivateKeyException if this key cannot sign because it's pubkey only.
      */
@@ -587,20 +732,6 @@ public class ECKey implements EncryptableItem {
     }
 
     protected ECDSASignature doSign(Sha256Hash input, BigInteger privateKeyForSigning) {
-        if (Secp256k1Context.isEnabled()) {
-            try {
-                byte[] signature = NativeSecp256k1.sign(
-                        input.getBytes(),
-                        ByteUtils.bigIntegerToBytes(privateKeyForSigning, 32)
-                );
-                return ECDSASignature.decodeFromDER(signature);
-            } catch (NativeSecp256k1Util.AssertFailException e) {
-                log.error("Caught AssertFailException inside secp256k1", e);
-                throw new RuntimeException(e);
-            } catch (SignatureDecodeException e) {
-                throw new RuntimeException(e); // cannot happen
-            }
-        }
         Objects.requireNonNull(privateKeyForSigning);
         ECDSASigner signer = new ECDSASigner(new HMacDSAKCalculator(new SHA256Digest()));
         ECPrivateKeyParameters privKey = new ECPrivateKeyParameters(privateKeyForSigning, CURVE);
@@ -610,25 +741,13 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * <p>Verifies the given ECDSA signature against the message bytes using the public key bytes.</p>
+     * Verifies the given ECDSA signature against the message bytes using the public key bytes.
      * 
-     * <p>When using native ECDSA verification, data must be 32 bytes, and no element may be
-     * larger than 520 bytes.</p>
-     *
      * @param data      Hash of the data to verify.
-     * @param signature ASN.1 encoded signature.
+     * @param signature DER encoded signature.
      * @param pub       The public key bytes to use.
      */
     public static boolean verify(byte[] data, ECDSASignature signature, byte[] pub) {
-        if (Secp256k1Context.isEnabled()) {
-            try {
-                return NativeSecp256k1.verify(data, signature.encodeToDER(), pub);
-            } catch (NativeSecp256k1Util.AssertFailException e) {
-                log.error("Caught AssertFailException inside secp256k1", e);
-                return false;
-            }
-        }
-
         ECDSASigner signer = new ECDSASigner();
         ECPublicKeyParameters params = new ECPublicKeyParameters(CURVE.getCurve().decodePoint(pub), CURVE);
         signer.init(false, params);
@@ -643,30 +762,22 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * Verifies the given ASN.1 encoded ECDSA signature against a hash using the public key.
+     * Verifies the given DER encoded ECDSA signature against a hash using the public key.
      *
      * @param data      Hash of the data to verify.
-     * @param signature ASN.1 encoded signature.
+     * @param signature DER encoded signature.
      * @param pub       The public key bytes to use.
      * @throws SignatureDecodeException if the signature is unparseable in some way.
      */
     public static boolean verify(byte[] data, byte[] signature, byte[] pub) throws SignatureDecodeException {
-        if (Secp256k1Context.isEnabled()) {
-            try {
-                return NativeSecp256k1.verify(data, signature, pub);
-            } catch (NativeSecp256k1Util.AssertFailException e) {
-                log.error("Caught AssertFailException inside secp256k1", e);
-                return false;
-            }
-        }
         return verify(data, ECDSASignature.decodeFromDER(signature), pub);
     }
 
     /**
-     * Verifies the given ASN.1 encoded ECDSA signature against a hash using the public key.
+     * Verifies the given DER encoded ECDSA signature against a hash using the public key.
      *
      * @param hash      Hash of the data to verify.
-     * @param signature ASN.1 encoded signature.
+     * @param signature DER encoded signature.
      * @throws SignatureDecodeException if the signature is unparseable in some way.
      */
     public boolean verify(byte[] hash, byte[] signature) throws SignatureDecodeException {
@@ -681,7 +792,7 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * Verifies the given ASN.1 encoded ECDSA signature against a hash using the public key, and throws an exception
+     * Verifies the given DER encoded ECDSA signature against a hash using the public key, and throws an exception
      * if the signature doesn't match
      * @throws SignatureDecodeException if the signature is unparseable in some way.
      * @throws java.security.SignatureException if the signature does not match.
@@ -744,11 +855,12 @@ public class ECKey implements EncryptableItem {
         // } ASN1_SEQUENCE_END(EC_PRIVATEKEY)
         //
         try {
-            ASN1InputStream decoder = new ASN1InputStream(asn1privkey);
-            DLSequence seq = (DLSequence) decoder.readObject();
-            checkArgument(decoder.readObject() == null, () ->
-                    "input contains extra bytes");
-            decoder.close();
+            final DLSequence seq;
+            try (ASN1InputStream decoder = new ASN1InputStream(asn1privkey)) {
+                seq = (DLSequence) decoder.readObject();
+                checkArgument(decoder.readObject() == null, () ->
+                        "input contains extra bytes");
+            }
 
             checkArgument(seq.size() == 4, () ->
                     "input does not appear to be an ASN.1 OpenSSL EC private key");
@@ -788,35 +900,9 @@ public class ECKey implements EncryptableItem {
      *
      * @throws IllegalStateException if this ECKey does not have the private part.
      * @throws KeyCrypterException if this ECKey is encrypted and no AESKey is provided or it does not decrypt the ECKey.
-     * @deprecated use {@link #signMessage(String, ScriptType)} instead and specify the correct script type
-     */
-    @Deprecated
-    public String signMessage(String message) throws KeyCrypterException {
-        return signMessage(message, null, ScriptType.P2PKH);
-    }
-
-    /**
-     * Signs a text message using the standard Bitcoin messaging signing format and returns the signature as a base64
-     * encoded string.
-     *
-     * @throws IllegalStateException if this ECKey does not have the private part.
-     * @throws KeyCrypterException if this ECKey is encrypted and no AESKey is provided or it does not decrypt the ECKey.
      */
     public String signMessage(String message, ScriptType scriptType) throws KeyCrypterException {
         return signMessage(message, null, scriptType);
-    }
-
-    /**
-     * Signs a text message using the standard Bitcoin messaging signing format and returns the signature as a base64
-     * encoded string.
-     *
-     * @throws IllegalStateException if this ECKey does not have the private part.
-     * @throws KeyCrypterException if this ECKey is encrypted and no AESKey is provided or it does not decrypt the ECKey.
-     * @deprecated use {@link #signMessage(String, AesKey, ScriptType)} instead and specify the correct script type
-     */
-    @Deprecated
-    public String signMessage(String message, @Nullable AesKey aesKey) throws KeyCrypterException {
-        return signMessage(message, aesKey, ScriptType.P2PKH);
     }
 
     /**
@@ -834,7 +920,7 @@ public class ECKey implements EncryptableItem {
         byte[] data = formatMessageForSigning(message);
         Sha256Hash hash = Sha256Hash.of(data);
         ECDSASignature sig = sign(hash, aesKey);
-        byte recId = findRecoveryId(hash, sig);
+        byte recId = findRecoveryId(hash, sig); // for detailed explanation of recId see recoverFromSignature()
 
         // Meaning of header byte ranges:
         //  * 27-30: P2PKH uncompressed, recId 0-3
@@ -862,7 +948,7 @@ public class ECKey implements EncryptableItem {
         sigData[0] = (byte)headerByte;
         System.arraycopy(ByteUtils.bigIntegerToBytes(sig.r, 32), 0, sigData, 1, 32);
         System.arraycopy(ByteUtils.bigIntegerToBytes(sig.s, 32), 0, sigData, 33, 32);
-        return new String(Base64.encode(sigData), StandardCharsets.UTF_8);
+        return new String(Base64.getEncoder().encode(sigData), StandardCharsets.UTF_8);
     }
 
     /**
@@ -879,7 +965,7 @@ public class ECKey implements EncryptableItem {
     public static ECKey signedMessageToKey(String message, String signatureBase64) throws SignatureException {
         byte[] signatureEncoded;
         try {
-            signatureEncoded = Base64.decode(signatureBase64);
+            signatureEncoded = Base64.getDecoder().decode(signatureBase64);
         } catch (RuntimeException e) {
             // This is what you get back from Bouncy Castle if base64 doesn't decode :(
             throw new SignatureException("Could not decode base64", e);
@@ -928,25 +1014,12 @@ public class ECKey implements EncryptableItem {
         // keys was the key used to create the signature (see also BIP 137):
         // header byte:  27 = first key with even y,  28 = first key with odd y,
         //               29 = second key with even y, 30 = second key with odd y
+        // (for detailed explanation of recId see recoverFromSignature() )
         int recId = header - 27;
         ECKey key = ECKey.recoverFromSignature(recId, sig, messageHash, compressed);
         if (key == null)
             throw new SignatureException("Could not recover public key from signature");
         return key;
-    }
-
-    /**
-     * Convenience wrapper around {@link ECKey#signedMessageToKey(String, String)}. If the key derived from the
-     * signature is not the same as this one, throws a SignatureException.
-     * @deprecated Use {@link MessageVerifyUtils#verifyMessage(Address, String, String)} instead,
-     * which works with different address types, which works also with legacy segwit (P2SH-P2WPKH, 3…)
-     * and native segwit addresses (P2WPKH, bc1…).
-     */
-    @Deprecated
-    public void verifyMessage(String message, String signatureBase64) throws SignatureException {
-        ECKey key = ECKey.signedMessageToKey(message, signatureBase64);
-        if (!key.pub.equals(pub))
-            throw new SignatureException("Signature did not match for message");
     }
 
     /**
@@ -970,20 +1043,20 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * <p>Given the components of a signature and a selector value, recover and return the public key
-     * that generated the signature according to the algorithm in SEC1v2 section 4.1.6.</p>
-     *
-     * <p>The recId is an index from 0 to 3 which indicates which of the 4 possible keys is the correct one. Because
+     * Given the components of a signature and a selector value, recover and return the public key
+     * that generated the signature according to the algorithm in SEC1v2 section 4.1.6.
+     * <p>
+     * The recId is an index from 0 to 3 which indicates which of the 4 possible keys is the correct one. Because
      * the key recovery operation yields multiple potential keys, the correct key must either be stored alongside the
      * signature, or you must be willing to try each recId in turn until you find one that outputs the key you are
-     * expecting.</p>
+     * expecting.
+     * <p>
+     * If this method returns null it means recovery was not possible and recId should be iterated.
+     * <p>
+     * Given the above two points, a correct usage of this method is inside a for loop from 0 to 3, and if the
+     * output is null OR a key that is not the one you expect, you try again with the next recId.
      *
-     * <p>If this method returns null it means recovery was not possible and recId should be iterated.</p>
-     *
-     * <p>Given the above two points, a correct usage of this method is inside a for loop from 0 to 3, and if the
-     * output is null OR a key that is not the one you expect, you try again with the next recId.</p>
-     *
-     * @param recId Which possible key to recover.
+     * @param recId Which possible key to recover (see inline comments for detailed explanation)
      * @param sig the R and S components of the signature, wrapped.
      * @param message Hash of the data that was signed.
      * @param compressed Whether or not the original pubkey was compressed.
@@ -999,8 +1072,27 @@ public class ECKey implements EncryptableItem {
         // 1.0 For j from 0 to h   (h == recId here and the loop is outside this function)
         //   1.1 Let x = r + jn
         BigInteger n = CURVE.getN();  // Curve order.
+
+        // The value r in the signature (r,s) is the x-coordinate mod n of the point R
+        // R is the public key of k (the nonce used when creating the signature)
+        //
+        // There are now 4 possible matching public keys R (the pubkey from the nonce k), indicated by recId:
+        //
+        // - recId 0: x-coordinate of R was smaller than n, the y-coordinate of R was even
+        // - recId 1: x-coordinate of R was smaller than n, the y-coordinate of R was odd
+        // - recId 2: x-coordinate of R was greater than n (but smaller than p), the y-coordinate of R was even
+        // - recId 3: x-coordinate of R was greater than n (but smaller than p), the y-coordinate of R was odd
+        //
+        // Keep in mind, that the value r was taken "mod n" (n = order of the curve) but the valid range for
+        // coordinate values of points is 0 to p-1 (p being the prime of the prime field Fp which is larger than n).
+        // So if the x-coordinate originally was >n, we need to add n to r here again to get the original value.
+
+        // But it is very very unlikely (but not impossible) to ever see recId 2 or 3, because
+        // n is almost as large as p in secp256k1.
+        // The chances to ever see this are 1 to 2.677 * 10^38  ( 1 to n/(p-n) )
+
         BigInteger i = BigInteger.valueOf((long) recId / 2);
-        BigInteger x = sig.r.add(i.multiply(n));
+        BigInteger x = sig.r.add(i.multiply(n)); // if the original x was >n, add n here again (to undo the mod n)
         //   1.2. Convert the integer x to an octet string X of length mlen using the conversion routine
         //        specified in Section 2.3.7, where mlen = ⌈(log2 p)/8⌉ or mlen = ⌈m/8⌉.
         //   1.3. Convert the octet string (16 set binary digits)||X to an elliptic curve point R using the
@@ -1015,7 +1107,7 @@ public class ECKey implements EncryptableItem {
         }
         // Compressed keys require you to know an extra bit of data about the y-coord as there are two possibilities.
         // So it's encoded in the recId.
-        ECPoint R = decompressKey(x, (recId & 1) == 1);
+        ECPoint R = decompressKey(x, (recId & 1) == 1); // even recId means even y, odd recId means odd y
         //   1.4. If nR != point at infinity, then do another iteration of Step 1 (callers responsibility).
         if (!R.multiply(n).isInfinity())
             return null;
@@ -1040,7 +1132,16 @@ public class ECKey implements EncryptableItem {
         return ECKey.fromPublicOnly(q, compressed);
     }
 
-    /** Decompress a compressed public key (x co-ord and low-bit of y-coord). */
+    /**
+     * Decompress a compressed public key. With a given x-coordinate there are always (except for the point
+     * at infinity) two possible points on the curve with two different y-coordinates, an even one and an odd one.
+     * Therefore you have to specify if you want the point with the even or the odd y.
+     *
+     * @param xBN x-coordinate of the curve point
+     * @param yBit least significant bit of the y-coordinate to be used. If set to <code>true</code>,
+     *             the odd y coordinate will be used, if set to <code>false</code> the even y coordinate
+     *             will be used
+     */
     private static ECPoint decompressKey(BigInteger xBN, boolean yBit) {
         X9IntegerConverter x9 = new X9IntegerConverter();
         byte[] compEnc = x9.integerToBytes(xBN, 1 + x9.getByteLength(CURVE.getCurve()));
@@ -1069,25 +1170,11 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * Exports the private key in the form used by Bitcoin Core's "dumpprivkey" and "importprivkey" commands. Use
-     * the {@link DumpedPrivateKey#toString()} method to get the string.
-     *
-     * @param params The network this key is intended for use on.
-     * @return Private key bytes as a {@link DumpedPrivateKey}.
-     * @throws IllegalStateException if the private key is not available.
-     * @deprecated Use {@link #getPrivateKeyEncoded(Network)}
-     */
-    @Deprecated
-    public DumpedPrivateKey getPrivateKeyEncoded(NetworkParameters params) {
-        return getPrivateKeyEncoded(params.network());
-    }
-
-    /**
      * Returns the creation time of this key, or empty if the key was deserialized from a version that did not store
      * that data.
      */
     @Override
-    public Optional<Instant> creationTime() {
+    public Optional<Instant> getCreationTime() {
         return Optional.ofNullable(creationTime);
     }
 
@@ -1106,17 +1193,6 @@ public class ECKey implements EncryptableItem {
      */
     public void clearCreationTime() {
         this.creationTime = null;
-    }
-
-    /** @deprecated use {@link #setCreationTime(Instant)} */
-    @Deprecated
-    public void setCreationTimeSeconds(long creationTimeSecs) {
-        if (creationTimeSecs > 0)
-            setCreationTime(Instant.ofEpochSecond(creationTimeSecs));
-        else if (creationTimeSecs == 0)
-            clearCreationTime();
-        else
-            throw new IllegalArgumentException("Cannot set creation time to negative value: " + creationTimeSecs);
     }
 
     /**
@@ -1154,6 +1230,7 @@ public class ECKey implements EncryptableItem {
             throw new KeyCrypterException("The keyCrypter being used to decrypt the key is different to the one that was used to encrypt it");
         checkState(encryptedPrivateKey != null, () ->
                 "this key is not encrypted");
+        Objects.requireNonNull(encryptedPrivateKey);
         byte[] unencryptedPrivateKey = keyCrypter.decrypt(encryptedPrivateKey, aesKey);
         if (unencryptedPrivateKey.length != 32)
             throw new KeyCrypterException.InvalidCipherText(
@@ -1190,13 +1267,13 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * <p>Check that it is possible to decrypt the key with the keyCrypter and that the original key is returned.</p>
-     *
-     * <p>Because it is a critical failure if the private keys cannot be decrypted successfully (resulting of loss of all
+     * Check that it is possible to decrypt the key with the keyCrypter and that the original key is returned.
+     * <p>
+     * Because it is a critical failure if the private keys cannot be decrypted successfully (resulting of loss of all
      * bitcoins controlled by the private key) you can use this method to check when you *encrypt* a wallet that
-     * it can definitely be decrypted successfully.</p>
-     *
-     * <p>See {@link Wallet#encrypt(KeyCrypter keyCrypter, AesKey aesKey)} for example usage.</p>
+     * it can definitely be decrypted successfully.
+     * <p>
+     * See {@link Wallet#encrypt(KeyCrypter keyCrypter, AesKey aesKey)} for example usage.
      *
      * @return true if the encrypted key can be decrypted back to the original key successfully.
      */
@@ -1225,10 +1302,9 @@ public class ECKey implements EncryptableItem {
         return keyCrypter != null && encryptedPrivateKey != null && encryptedPrivateKey.encryptedBytes.length > 0;
     }
 
-    @Nullable
     @Override
-    public Protos.Wallet.EncryptionType getEncryptionType() {
-        return keyCrypter != null ? keyCrypter.getUnderstoodEncryptionType() : Protos.Wallet.EncryptionType.UNENCRYPTED;
+    public KeyCrypterScrypt.EncryptionType getEncryptionType() {
+        return keyCrypter != null ? keyCrypter.getUnderstoodEncryptionType() : KeyCrypterScrypt.EncryptionType.UNENCRYPTED;
     }
 
     /**
@@ -1236,8 +1312,7 @@ public class ECKey implements EncryptableItem {
      * to be derived (for the HD key case).
      */
     @Override
-    @Nullable
-    public byte[] getSecretBytes() {
+    public byte @Nullable [] getSecretBytes() {
         if (hasPrivKey())
             return getPrivKeyBytes();
         else
@@ -1252,7 +1327,7 @@ public class ECKey implements EncryptableItem {
     }
 
     /**
-     * Returns the the encrypted private key bytes and initialisation vector for this ECKey, or null if the ECKey
+     * Returns the encrypted private key bytes and initialisation vector for this ECKey, or null if the ECKey
      * is not encrypted.
      */
     @Nullable
@@ -1272,6 +1347,45 @@ public class ECKey implements EncryptableItem {
     }
 
     public static class KeyIsEncryptedException extends MissingPrivateKeyException {
+    }
+
+    /**
+     * @return string representing the algorithm used with this key
+     */
+    @Override
+    public String getAlgorithm() {
+        return Secp256k1Constants.ALGORITHM_NAME;
+    }
+
+    /**
+     * @return string representing encoded format of this key
+     */
+    @Override
+    public String getFormat() {
+        return isCompressed() ? Secp256k1Constants.COMPRESSED_FORMAT_NAME : Secp256k1Constants.UNCOMPRESSED_FORMAT_NAME;
+    }
+
+    /**
+     * Convert from internal Bouncy Castle {@link ECPoint} to return
+     * a {@code java.security.spec.ECPoint}.
+     * @return Java Cryptography ECPoint instance
+     */
+    @Override
+    public java.security.spec.ECPoint getW() {
+        return ECKey.toJCPoint(getPubKeyPoint());
+    }
+
+    /**
+     * @return Java Cryptography type with Elliptic Curve parameters
+     */
+    @Override
+    public java.security.spec.ECParameterSpec getParams() {
+        return Secp256k1Constants.EC_PARAMS;
+    }
+
+    @Override
+    public byte[] getEncoded() {
+        return getPubKeyPoint().getEncoded(isCompressed());
     }
 
     @Override
@@ -1304,35 +1418,17 @@ public class ECKey implements EncryptableItem {
         return toString(true, aesKey, network);
     }
 
-    /**
-     * Produce a string rendering of the ECKey INCLUDING the private key.
-     * Unless you absolutely need the private key it is better for security reasons to just use {@link #toString()}.
-     * @deprecated Use {@link #toStringWithPrivate(AesKey, Network)}
-     */
-    @Deprecated
-    public String toStringWithPrivate(@Nullable AesKey aesKey, NetworkParameters params) {
-        return toStringWithPrivate(aesKey, params.network());
-    }
-
     public String getPrivateKeyAsHex() {
         return ByteUtils.formatHex(getPrivKeyBytes());
     }
 
     public String getPublicKeyAsHex() {
-        return ByteUtils.formatHex(pub.getEncoded());
+        return ByteUtils.formatHex(getEncoded());
     }
 
 
     public String getPrivateKeyAsWiF(Network network) {
         return getPrivateKeyEncoded(network).toString();
-    }
-
-    /**
-     * @deprecated Use {@link #getPrivateKeyEncoded(Network)}
-     */
-    @Deprecated
-    public String getPrivateKeyAsWiF(NetworkParameters params) {
-        return getPrivateKeyAsWiF(params.network());
     }
 
     private String toString(boolean includePrivate, @Nullable AesKey aesKey, Network network) {
@@ -1360,18 +1456,8 @@ public class ECKey implements EncryptableItem {
         return helper.toString();
     }
 
-    /**
-     * @deprecated Use {@link #toString(boolean, AesKey, Network)}
-     */
-    @Deprecated
-    private String toString(boolean includePrivate, @Nullable AesKey aesKey, @Nullable NetworkParameters params) {
-        Network network = (params != null) ? params.network() : BitcoinNetwork.MAINNET;
-        return toString(includePrivate, aesKey, network);
-    }
-
-
     public void formatKeyWithAddress(boolean includePrivateKeys, @Nullable AesKey aesKey, StringBuilder builder,
-                                     Network network, ScriptType outputScriptType, @Nullable String comment) {
+                                     Network network, @Nullable ScriptType outputScriptType, @Nullable String comment) {
         builder.append("  addr:");
         if (outputScriptType != null) {
             builder.append(toAddress(outputScriptType, network));
@@ -1397,35 +1483,24 @@ public class ECKey implements EncryptableItem {
         }
     }
 
-    /**
-     * @deprecated Use {@link #formatKeyWithAddress(boolean, AesKey, StringBuilder, Network, ScriptType, String)}
-     */
-    @Deprecated
-    public void formatKeyWithAddress(boolean includePrivateKeys, @Nullable AesKey aesKey, StringBuilder builder,
-                                     NetworkParameters params, ScriptType outputScriptType, @Nullable String comment) {
-        formatKeyWithAddress(includePrivateKeys, aesKey, builder, params.network(), outputScriptType, comment);
-    }
-
     /** The string that prefixes all text messages signed using Bitcoin keys. */
     private static final String BITCOIN_SIGNED_MESSAGE_HEADER = "GroestlCoin Signed Message:\n";
     private static final byte[] BITCOIN_SIGNED_MESSAGE_HEADER_BYTES = BITCOIN_SIGNED_MESSAGE_HEADER.getBytes(StandardCharsets.UTF_8);
 
     /**
-     * <p>Given a textual message, returns a byte buffer formatted as follows:</p>
-     * <p>{@code [24] "Bitcoin Signed Message:\n" [message.length as a varint] message}</p>
+     * Given a textual message, returns a byte array formatted as follows:
+     * <p>
+     * {@code [24] "Bitcoin Signed Message:\n" [message.length as a varint] message}
+     *
+     * @param message message to format for signing
+     * @return byte array, formatted for signing
      */
     private static byte[] formatMessageForSigning(String message) {
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            bos.write(BITCOIN_SIGNED_MESSAGE_HEADER_BYTES.length);
-            bos.write(BITCOIN_SIGNED_MESSAGE_HEADER_BYTES);
-            byte[] messageBytes = message.getBytes(StandardCharsets.UTF_8);
-            VarInt size = VarInt.of(messageBytes.length);
-            bos.write(size.serialize());
-            bos.write(messageBytes);
-            return bos.toByteArray();
-        } catch (IOException e) {
-            throw new RuntimeException(e);  // Cannot happen.
-        }
+        byte[] messageBytes = message.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer buf = ByteBuffer.allocate(Buffers.lengthPrefixedBytesSize(BITCOIN_SIGNED_MESSAGE_HEADER_BYTES) +
+                Buffers.lengthPrefixedBytesSize(messageBytes));
+        Buffers.writeLengthPrefixedBytes(buf, BITCOIN_SIGNED_MESSAGE_HEADER_BYTES);
+        Buffers.writeLengthPrefixedBytes(buf, messageBytes);
+        return buf.array();
     }
 }

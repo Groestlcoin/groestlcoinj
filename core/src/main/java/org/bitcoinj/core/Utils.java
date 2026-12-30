@@ -17,8 +17,6 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.base.Joiner;
-import com.google.common.base.Splitter;
 import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.base.internal.InternalUtils;
 import org.slf4j.Logger;
@@ -26,7 +24,6 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
 
 /**
  * A collection of various utility methods that are helpful for working with the Bitcoin protocol.
@@ -35,22 +32,8 @@ import java.util.regex.Pattern;
 public class Utils {
 
     /**
-     * Joiner for concatenating words with a space inbetween.
-     * @deprecated Use @link java.util.StringJoiner} or a direct Guava dependency
-     */
-    @Deprecated
-    public static final Joiner SPACE_JOINER = Joiner.on(" ");
-
-    /**
-     * Splitter for splitting words on whitespaces.
-     * @deprecated Use {@link java.lang.String#split(String)} or a direct Guava dependency
-     */
-    @Deprecated
-    public static final Splitter WHITESPACE_SPLITTER = Splitter.on(Pattern.compile("\\s+"));
-
-    /**
      * Max initial size of variable length arrays and ArrayLists that could be attacked.
-     * Avoids this attack: Attacker sends a msg indicating it will contain a huge number (eg 2 billion) elements (eg transaction inputs) and
+     * Avoids this attack: Attacker sends a msg indicating it will contain a huge number (e.g. 2 billion) elements (e.g. transaction inputs) and
      * forces bitcoinj to try to allocate a huge piece of the memory resulting in OutOfMemoryError.
     */
     public static final int MAX_INITIAL_ARRAY_LENGTH = 20;

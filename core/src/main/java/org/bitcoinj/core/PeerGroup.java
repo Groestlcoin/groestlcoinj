@@ -17,15 +17,11 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Throwables;
-import com.google.common.collect.Maps;
-import com.google.common.collect.Ordering;
-import com.google.common.util.concurrent.Futures;
-import com.google.common.util.concurrent.Runnables;
 import com.google.common.util.concurrent.Uninterruptibles;
-import net.jcip.annotations.GuardedBy;
+import org.bitcoinj.core.internal.GuardedBy;
 import org.bitcoinj.base.Network;
+import org.bitcoinj.base.internal.InternalUtils;
 import org.bitcoinj.base.internal.PlatformUtils;
 import org.bitcoinj.base.internal.Stopwatch;
 import org.bitcoinj.base.internal.TimeUtils;
@@ -50,7 +46,6 @@ import org.bitcoinj.script.Script;
 import org.bitcoinj.script.ScriptPattern;
 import org.bitcoinj.utils.ContextPropagatingThreadFactory;
 import org.bitcoinj.utils.ExponentialBackoff;
-import org.bitcoinj.utils.ListenableCompletableFuture;
 import org.bitcoinj.utils.ListenerRegistration;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.Wallet;
@@ -61,7 +56,7 @@ import org.bitcoinj.wallet.listeners.WalletCoinsSentEventListener;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
+import org.jspecify.annotations.Nullable;
 import java.io.IOException;
 import java.net.Inet6Address;
 import java.net.InetAddress;
@@ -100,6 +95,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import static org.bitcoinj.base.internal.Preconditions.checkArgument;
 import static org.bitcoinj.base.internal.Preconditions.checkState;
@@ -170,7 +167,7 @@ public class PeerGroup implements TransactionBroadcaster {
     private final ClientConnectionManager channels;
 
     // The peer that has been selected for the purposes of downloading announced data.
-    @GuardedBy("lock") private Peer downloadPeer;
+    @Nullable @GuardedBy("lock") private Peer downloadPeer;
     // Callback for events related to chain download.
     @Nullable @GuardedBy("lock") private BlockchainDownloadEventListener downloadListener;
     private final CopyOnWriteArrayList<ListenerRegistration<BlocksDownloadedEventListener>> peersBlocksDownloadedEventListeners
@@ -261,7 +258,7 @@ public class PeerGroup implements TransactionBroadcaster {
         for (TransactionOutput output : tx.getOutputs()) {
             Script scriptPubKey = output.getScriptPubKey();
             if (ScriptPattern.isP2PK(scriptPubKey) || ScriptPattern.isP2WPKH(scriptPubKey)) {
-                if (output.isMine(wallet)) {
+                if (wallet.isMine(output)) {
                     if (tx.getConfidence().getConfidenceType() == TransactionConfidence.ConfidenceType.BUILDING)
                         recalculateFastCatchupAndFilter(FilterRecalculateMode.SEND_IF_CHANGED);
                     else
@@ -276,7 +273,7 @@ public class PeerGroup implements TransactionBroadcaster {
     private final ExponentialBackoff.Params peerBackoffParams = new ExponentialBackoff.Params(Duration.ofSeconds(1),
             1.5f, Duration.ofMinutes(10));
     // Tracks failures globally in case of a network failure.
-    @GuardedBy("lock") private ExponentialBackoff groupBackoff = new ExponentialBackoff(new ExponentialBackoff.Params(Duration.ofSeconds(1), 1.5f, Duration.ofSeconds(10)));
+    @GuardedBy("lock") private final ExponentialBackoff groupBackoff = new ExponentialBackoff(new ExponentialBackoff.Params(Duration.ofSeconds(1), 1.5f, Duration.ofSeconds(10)));
 
     // This is a synchronized set, so it locks on itself. We use it to prevent TransactionBroadcast objects from
     // being garbage collected if nothing in the apps code holds on to them transitively. See the discussion
@@ -321,8 +318,10 @@ public class PeerGroup implements TransactionBroadcaster {
             Collections.shuffle(addresses);
             int numAdded = 0;
             for (PeerAddress address : addresses) {
-                // Add to inactive pool.
-                boolean added = addInactive(address, 0);
+                if (!address.getServices().has(requiredServices))
+                    continue;
+                // Add to inactive pool with slightly elevated priority because services fit.
+                boolean added = addInactive(address, 1);
                 if (added)
                     numAdded++;
                 // Limit addresses picked per message.
@@ -382,17 +381,6 @@ public class PeerGroup implements TransactionBroadcaster {
     }
 
     /**
-     * Creates a PeerGroup with the given network. No chain is provided so this node will report its chain height
-     * as zero to other peers. This constructor is useful if you just want to explore the network but aren't interested
-     * in downloading block data.
-     * @deprecated Use {@link #PeerGroup(Network)}
-     */
-    @Deprecated
-    public PeerGroup(NetworkParameters params) {
-        this(params.network());
-    }
-
-    /**
      * Creates a PeerGroup for the given network and chain. Blocks will be passed to the chain as they are broadcast
      * and downloaded. This is probably the constructor you want to use.
      * @param network the P2P network to connect to
@@ -403,23 +391,25 @@ public class PeerGroup implements TransactionBroadcaster {
     }
 
     /**
-     * Creates a PeerGroup for the given network and chain. Blocks will be passed to the chain as they are broadcast
-     * and downloaded.
-     * @deprecated Use {@link PeerGroup#PeerGroup(Network, AbstractBlockChain)}
-     */
-    @Deprecated
-    public PeerGroup(NetworkParameters params, @Nullable AbstractBlockChain chain) {
-        this(params.network(), chain);
-    }
-
-    /**
      * Create a PeerGroup for the given network, chain and connection manager.
      * @param network the P2P network to connect to
      * @param chain used to process blocks
      * @param connectionManager used to create new connections and keep track of existing ones.
      */
     protected PeerGroup(Network network, @Nullable AbstractBlockChain chain, ClientConnectionManager connectionManager) {
-        this(NetworkParameters.of(Objects.requireNonNull(network)), chain, connectionManager);
+        this(NetworkParameters.of(Objects.requireNonNull(network)), chain, connectionManager, DEFAULT_BLOOM_FILTER_FP_RATE);
+    }
+
+
+    /**
+     * Create a PeerGroup for the given network, chain and connection manager.
+     * @param network the P2P network to connect to
+     * @param chain used to process blocks
+     * @param connectionManager used to create new connections and keep track of existing ones.
+     * @param bloomFilterFpRate false positive rate for bloom filters
+     */
+    protected PeerGroup(Network network, @Nullable AbstractBlockChain chain, ClientConnectionManager connectionManager, double bloomFilterFpRate) {
+        this(NetworkParameters.of(Objects.requireNonNull(network)), chain, connectionManager, bloomFilterFpRate);
     }
 
     /**
@@ -427,9 +417,10 @@ public class PeerGroup implements TransactionBroadcaster {
      * @param params the P2P network to connect to
      * @param chain used to process blocks
      * @param connectionManager used to create new connections and keep track of existing ones.
+     * @param bloomFilterFpRate false positive rate for bloom filters
      */
-    @VisibleForTesting
-    protected PeerGroup(NetworkParameters params, @Nullable AbstractBlockChain chain, ClientConnectionManager connectionManager) {
+    // For testing only
+    protected PeerGroup(NetworkParameters params, @Nullable AbstractBlockChain chain, ClientConnectionManager connectionManager, double bloomFilterFpRate) {
         Objects.requireNonNull(params);
         Context.getOrCreate(); // create a context for convenience
         this.params = params;
@@ -475,11 +466,11 @@ public class PeerGroup implements TransactionBroadcaster {
         channels = connectionManager;
         peerDiscoverers = new CopyOnWriteArraySet<>();
         runningBroadcasts = Collections.synchronizedSet(new HashSet<TransactionBroadcast>());
-        bloomFilterMerger = new FilterMerger(DEFAULT_BLOOM_FILTER_FP_RATE);
+        bloomFilterMerger = new FilterMerger(bloomFilterFpRate);
         vMinRequiredProtocolVersion = ProtocolVersion.BLOOM_FILTER.intValue();
     }
 
-    private CountDownLatch executorStartupLatch = new CountDownLatch(1);
+    private final CountDownLatch executorStartupLatch = new CountDownLatch(1);
 
     protected ScheduledExecutorService createPrivateExecutor() {
         ScheduledExecutorService result =
@@ -498,21 +489,11 @@ public class PeerGroup implements TransactionBroadcaster {
     }
 
     /**
-     * This is how many milliseconds we wait for peer discoveries to return their results.
-     * @deprecated use {@link #setPeerDiscoveryTimeout(Duration)}
-     */
-    @Deprecated
-    public void setPeerDiscoveryTimeoutMillis(long peerDiscoveryTimeoutMillis) {
-        setPeerDiscoveryTimeout(Duration.ofMillis(peerDiscoveryTimeoutMillis));
-    }
-
-    /**
      * Adjusts the desired number of connections that we will create to peers. Note that if there are already peers
      * open and the new value is lower than the current number of peers, those connections will be terminated. Likewise
      * if there aren't enough current connections to meet the new requested max size, some will be added.
      */
     public void setMaxConnections(int maxConnections) {
-        int adjustment;
         lock.lock();
         try {
             this.maxConnections = maxConnections;
@@ -521,12 +502,11 @@ public class PeerGroup implements TransactionBroadcaster {
             lock.unlock();
         }
         // We may now have too many or too few open connections. Add more or drop some to get to the right amount.
-        adjustment = maxConnections - channels.getConnectedClientCount();
-        if (adjustment > 0)
+        int excessConnections = channels.getConnectedClientCount() - maxConnections;
+        if (excessConnections < 0)
             triggerConnections();
-
-        if (adjustment < 0)
-            channels.closeConnections(-adjustment);
+        else if (excessConnections > 0)
+            channels.closeConnections(excessConnections);
     }
 
     /**
@@ -542,7 +522,7 @@ public class PeerGroup implements TransactionBroadcaster {
         }
     }
 
-    private Runnable triggerConnectionsJob = new Runnable() {
+    private final Runnable triggerConnectionsJob = new Runnable() {
         private boolean firstRun = true;
         private final Duration MIN_PEER_DISCOVERY_INTERVAL = Duration.ofSeconds(1);
 
@@ -585,6 +565,10 @@ public class PeerGroup implements TransactionBroadcaster {
                 discoverySuccess = discoverPeers() > 0;
             }
 
+            // Check if PeerGroup is shutting down before doing further work
+            if (executor.isShutdown())
+                return;
+
             lock.lock();
             try {
                 if (doDiscovery) {
@@ -602,7 +586,7 @@ public class PeerGroup implements TransactionBroadcaster {
                         Duration interval = TimeUtils.longest(Duration.between(now, groupBackoff.retryTime()), MIN_PEER_DISCOVERY_INTERVAL);
                         log.info("Peer discovery didn't provide us any more peers, will try again in "
                             + interval.toMillis() + " ms.");
-                        executor.schedule(this, interval.toMillis(), TimeUnit.MILLISECONDS);
+                        triggerConnectionsAfterDelay(interval.toMillis());
                     } else {
                         // We have enough peers and discovery provided no more, so just settle down. Most likely we
                         // were given a fixed set of addresses in some test scenario.
@@ -624,15 +608,20 @@ public class PeerGroup implements TransactionBroadcaster {
                     Duration delay = Duration.between(now, retryTime);
                     log.info("Waiting {} ms before next connect attempt to {}", delay.toMillis(), addrToTry);
                     inactives.add(addrToTry);
-                    executor.schedule(this, delay.toMillis(), TimeUnit.MILLISECONDS);
+                    triggerConnectionsAfterDelay(delay.toMillis());
                     return;
                 }
+
+                // Check if PeerGroup has shut down before making a connection attempt
+                if (executor.isShutdown())
+                    return;
+
                 connectTo(addrToTry, false, vConnectTimeout);
             } finally {
                 lock.unlock();
             }
             if (countConnectedAndPendingPeers() < getMaxConnections()) {
-                executor.execute(this);   // Try next peer immediately.
+                triggerConnections();   // Try next peer immediately.
             }
         }
     };
@@ -641,6 +630,12 @@ public class PeerGroup implements TransactionBroadcaster {
         // Run on a background thread due to the need to potentially retry and back off in the background.
         if (!executor.isShutdown())
             executor.execute(triggerConnectionsJob);
+    }
+
+    private void triggerConnectionsAfterDelay(long delayMilliseconds) {
+        // Run on a background thread due to the need to potentially retry and back off in the background.
+        if (!executor.isShutdown())
+            executor.schedule(triggerConnectionsJob, delayMilliseconds, TimeUnit.MILLISECONDS);
     }
 
     /** The maximum number of connections that we will create to peers. */
@@ -1110,9 +1105,14 @@ public class PeerGroup implements TransactionBroadcaster {
         return addressList.size();
     }
 
-    @VisibleForTesting
+    // For testing only
+    private static final Runnable NO_OP = () -> {};
     void waitForJobQueue() {
-        Futures.getUnchecked(executor.submit(Runnables.doNothing()));
+        try {
+            InternalUtils.getUninterruptibly(executor.submit(NO_OP));
+        } catch (ExecutionException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private int countConnectedAndPendingPeers() {
@@ -1153,30 +1153,29 @@ public class PeerGroup implements TransactionBroadcaster {
      * Starts the PeerGroup and begins network activity.
      * @return A future that completes when first connection activity has been triggered (note: not first connection made).
      */
-    public ListenableCompletableFuture<Void> startAsync() {
+    public CompletableFuture<Void> startAsync() {
         // This is run in a background thread by the Service implementation.
         if (chain == null) {
             // Just try to help catch what might be a programming error.
             log.warn("Starting up with no attached block chain. Did you forget to pass one to the constructor?");
-        }
+        } else {
+            log.info("Starting ...");
+        };
         checkState(!vUsedUp, () ->
                 "cannot start a peer group twice");
         vRunning = true;
         vUsedUp = true;
         executorStartupLatch.countDown();
         // We do blocking waits during startup, so run on the executor thread.
-        CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-            try {
-                log.info("Starting ...");
-                channels.startAsync();
-                channels.awaitRunning();
+        return channels.start()
+            .thenRunAsync(() -> {
                 triggerConnections();
                 setupPinging();
-            } catch (Throwable e) {
-                log.error("Exception when starting up", e);  // The executor swallows exceptions :(
-            }
-        }, executor);
-        return ListenableCompletableFuture.of(future);
+            }, executor).whenComplete((v, e) -> {
+                if (e != null) {
+                    log.error("Exception when starting up", e);
+                }
+            });
     }
 
     /** Does a blocking startup. */
@@ -1184,29 +1183,31 @@ public class PeerGroup implements TransactionBroadcaster {
         startAsync().join();
     }
 
-    public ListenableCompletableFuture<Void>  stopAsync() {
+    public CompletableFuture<Void> stopAsync() {
         checkState(vRunning);
         vRunning = false;
+        log.info("Stopping ...");
+        Stopwatch watch = Stopwatch.start();
         CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-            try {
-                log.info("Stopping ...");
-                Stopwatch watch = Stopwatch.start();
-                // The log output this creates can be useful.
-                setDownloadPeer(null);
-                // Blocking close of all sockets.
-                channels.stopAsync();
-                channels.awaitTerminated();
-                for (PeerDiscovery peerDiscovery : peerDiscoverers) {
-                    peerDiscovery.shutdown();
-                }
+            // The log output this creates can be useful.
+            setDownloadPeer(null);
+        }, executor)
+        .thenCompose((v) -> channels.stop())            // Close all sockets
+        .thenRun(() -> {
+            for (PeerDiscovery peerDiscovery : peerDiscoverers) {
+                peerDiscovery.shutdown();
+            }
+        })
+        .whenComplete((v, e) -> {
+            if (e == null) {
                 vRunning = false;
                 log.info("Stopped, took {}.", watch);
-            } catch (Throwable e) {
-                log.error("Exception when shutting down", e);  // The executor swallows exceptions :(
+            } else {
+                log.error("Exception when shutting down", e);
             }
-        }, executor);
+        });
         executor.shutdown();
-        return ListenableCompletableFuture.of(future);
+        return future;
     }
 
     /** Does a blocking stop */
@@ -1241,7 +1242,7 @@ public class PeerGroup implements TransactionBroadcaster {
      * <ol>
      *   <li>So the wallet receives broadcast transactions.</li>
      *   <li>Announcing pending transactions that didn't get into the chain yet to our peers.</li>
-     *   <li>Set the fast catchup time using {@link PeerGroup#setFastCatchupTimeSecs(long)}, to optimize chain
+     *   <li>Set the fast catchup time using {@link PeerGroup#setFastCatchupTime(Instant)}, to optimize chain
      *       download.</li>
      * </ol>
      *
@@ -1279,12 +1280,12 @@ public class PeerGroup implements TransactionBroadcaster {
      * than the current chain head, the relevant parts of the chain won't be redownloaded for you.</p>
      *
      * <p>This method invokes {@link PeerGroup#recalculateFastCatchupAndFilter(FilterRecalculateMode)}.
-     * The return value of this method is the {@code ListenableCompletableFuture} returned by that invocation.</p>
+     * The return value of this method is the {@code CompletableFuture} returned by that invocation.</p>
      *
      * @return a future that completes once each {@code Peer} in this group has had its
      *         {@code BloomFilter} (re)set.
      */
-    public ListenableCompletableFuture<BloomFilter> addPeerFilterProvider(PeerFilterProvider provider) {
+    public CompletableFuture<BloomFilter> addPeerFilterProvider(PeerFilterProvider provider) {
         lock.lock();
         try {
             Objects.requireNonNull(provider);
@@ -1303,7 +1304,7 @@ public class PeerGroup implements TransactionBroadcaster {
             // if a key is added. Of course, by then we may have downloaded the chain already. Ideally adding keys would
             // automatically rewind the block chain and redownload the blocks to find transactions relevant to those keys,
             // all transparently and in the background. But we are a long way from that yet.
-            ListenableCompletableFuture<BloomFilter> future = recalculateFastCatchupAndFilter(FilterRecalculateMode.SEND_IF_CHANGED);
+            CompletableFuture<BloomFilter> future = recalculateFastCatchupAndFilter(FilterRecalculateMode.SEND_IF_CHANGED);
             updateVersionMessageRelayTxesBeforeFilter(getVersionMessage());
             return future;
         } finally {
@@ -1347,7 +1348,7 @@ public class PeerGroup implements TransactionBroadcaster {
         DONT_SEND,
     }
 
-    private final Map<FilterRecalculateMode, ListenableCompletableFuture<BloomFilter>> inFlightRecalculations = Maps.newHashMap();
+    private final Map<FilterRecalculateMode, CompletableFuture<BloomFilter>> inFlightRecalculations = new HashMap<>();
 
     /**
      * Recalculates the bloom filter given to peers as well as the timestamp after which full blocks are downloaded
@@ -1357,8 +1358,8 @@ public class PeerGroup implements TransactionBroadcaster {
      * @param mode In what situations to send the filter to connected peers.
      * @return a future that completes once the filter has been calculated (note: this does not mean acknowledged by remote peers).
      */
-    public ListenableCompletableFuture<BloomFilter> recalculateFastCatchupAndFilter(final FilterRecalculateMode mode) {
-        final ListenableCompletableFuture<BloomFilter> future = new ListenableCompletableFuture<>();
+    public CompletableFuture<BloomFilter> recalculateFastCatchupAndFilter(final FilterRecalculateMode mode) {
+        final CompletableFuture<BloomFilter> future = new CompletableFuture<>();
         synchronized (inFlightRecalculations) {
             if (inFlightRecalculations.get(mode) != null)
                 return inFlightRecalculations.get(mode);
@@ -1432,6 +1433,7 @@ public class PeerGroup implements TransactionBroadcaster {
      * <p>See the docs for {@link BloomFilter#BloomFilter(int, double, int, BloomFilter.BloomUpdate)} for a brief
      * explanation of anonymity when using bloom filters.</p>
      */
+    @Deprecated
     public void setBloomFilterFalsePositiveRate(double bloomFilterFPRate) {
         lock.lock();
         try {
@@ -1514,7 +1516,7 @@ public class PeerGroup implements TransactionBroadcaster {
                     peers.size(), pendingPeers.size(), maxConnections);
             CompletableFuture<SocketAddress> future = channels.openConnection(address.toSocketAddress(), peer);
             if (future.isDone())
-                Uninterruptibles.getUninterruptibly(future);
+                InternalUtils.getUninterruptibly(future);
         } catch (ExecutionException e) {
             Throwable cause = Throwables.getRootCause(e);
             log.warn("Failed to connect to " + address + ": " + cause.getMessage());
@@ -1688,6 +1690,9 @@ public class PeerGroup implements TransactionBroadcaster {
         if (getPingIntervalMsec() <= 0)
             return;  // Disabled.
 
+        if (executor.isShutdown())
+            return;
+
         vPingTask = executor.scheduleAtFixedRate(() -> {
             try {
                 if (getPingIntervalMsec() <= 0) {
@@ -1759,31 +1764,19 @@ public class PeerGroup implements TransactionBroadcaster {
         }
     }
 
-    /** @deprecated use {@link #setFastCatchupTime(Instant)} */
-    @Deprecated
-    public void setFastCatchupTimeSecs(long fastCatchupTimeSecs) {
-        setFastCatchupTime(Instant.ofEpochSecond(fastCatchupTimeSecs));
-    }
-
     /**
      * Returns the current fast catchup time. The contents of blocks before this time won't be downloaded as they
      * cannot contain any interesting transactions. If you use {@link PeerGroup#addWallet(Wallet)} this just returns
      * the min of the wallets earliest key times.
      * @return a time in seconds since the epoch
      */
-    public Instant fastCatchupTime() {
+    public Instant getFastCatchupTime() {
         lock.lock();
         try {
             return fastCatchupTime;
         } finally {
             lock.unlock();
         }
-    }
-
-    /** @deprecated use {@link #fastCatchupTime()} */
-    @Deprecated
-    public long getFastCatchupTimeSecs() {
-        return fastCatchupTime().getEpochSecond();
     }
 
     protected void handlePeerDeath(final Peer peer, @Nullable Throwable exception) {
@@ -1801,7 +1794,6 @@ public class PeerGroup implements TransactionBroadcaster {
 
             log.info("{}: Peer died      ({} connected, {} pending, {} max)", address, peers.size(), pendingPeers.size(), maxConnections);
             if (peer == downloadPeer) {
-                log.info("Download peer died. Picking a new one.");
                 setDownloadPeer(null);
                 // Pick a new one and possibly tell it to download the chain.
                 final Peer newDownloadPeer = selectDownloadPeer(peers);
@@ -1907,9 +1899,8 @@ public class PeerGroup implements TransactionBroadcaster {
         public synchronized void onBlocksDownloaded(Peer peer, Block block, @Nullable FilteredBlock filteredBlock, int blocksLeft) {
             blocksInLastSecond++;
             bytesInLastSecond += Block.HEADER_SIZE;
-            List<Transaction> blockTransactions = block.getTransactions();
             // This whole area of the type hierarchy is a mess.
-            int txCount = (blockTransactions != null ? countAndMeasureSize(blockTransactions) : 0) +
+            int txCount = (!block.isHeaderOnly() ? countAndMeasureSize(block.transactions()) : 0) +
                           (filteredBlock != null ? countAndMeasureSize(filteredBlock.getAssociatedTransactions().values()) : 0);
             txnsInLastSecond = txnsInLastSecond + txCount;
             if (filteredBlock != null)
@@ -1996,7 +1987,9 @@ public class PeerGroup implements TransactionBroadcaster {
                             log.warn(String.format(Locale.US,
                                     "Chain download stalled: received %.2f KB/sec for %d seconds, require average of %.2f KB/sec, disconnecting %s, %d stalls left",
                                     average / 1024.0, samples.length, minSpeedBytesPerSec / 1024.0, peer, maxStalls));
-                            peer.close();
+                            if (peer != null) {
+                                peer.close();
+                            }
                             // Reset the sample buffer and give the next peer time to get going.
                             samples = null;
                             warmupSeconds = period;
@@ -2014,7 +2007,7 @@ public class PeerGroup implements TransactionBroadcaster {
     }
     @Nullable private ChainDownloadSpeedCalculator chainDownloadSpeedCalculator;
 
-    @VisibleForTesting
+    // For testing only
     void startBlockChainDownloadFromPeer(Peer peer) {
         lock.lock();
         try {
@@ -2043,7 +2036,7 @@ public class PeerGroup implements TransactionBroadcaster {
      * @param numPeers How many peers to wait for.
      * @return a future that will be triggered when the number of connected peers is greater than or equals numPeers
      */
-    public ListenableCompletableFuture<List<Peer>> waitForPeers(final int numPeers) {
+    public CompletableFuture<List<Peer>> waitForPeers(final int numPeers) {
         return waitForPeersOfVersion(numPeers, 0);
     }
 
@@ -2055,14 +2048,14 @@ public class PeerGroup implements TransactionBroadcaster {
      * @param protocolVersion The protocol version the awaited peers must implement (or better).
      * @return a future that will be triggered when the number of connected peers implementing protocolVersion or higher is greater than or equals numPeers
      */
-    public ListenableCompletableFuture<List<Peer>> waitForPeersOfVersion(final int numPeers, final long protocolVersion) {
+    public CompletableFuture<List<Peer>> waitForPeersOfVersion(final int numPeers, final long protocolVersion) {
         List<Peer> foundPeers = findPeersOfAtLeastVersion(protocolVersion);
         if (foundPeers.size() >= numPeers) {
-            ListenableCompletableFuture<List<Peer>> f = new ListenableCompletableFuture<>();
+            CompletableFuture<List<Peer>> f = new CompletableFuture<>();
             f.complete(foundPeers);
             return f;
         }
-        final ListenableCompletableFuture<List<Peer>> future = new ListenableCompletableFuture<List<Peer>>();
+        final CompletableFuture<List<Peer>> future = new CompletableFuture<List<Peer>>();
         addConnectedEventListener(new PeerConnectedEventListener() {
             @Override
             public void onPeerConnected(Peer peer, int peerCount) {
@@ -2100,16 +2093,16 @@ public class PeerGroup implements TransactionBroadcaster {
      * @param mask An integer representing a bit mask that will be ANDed with the peers advertised service masks.
      * @return a future that will be triggered when the number of connected peers implementing protocolVersion or higher is greater than or equals numPeers
      */
-    public ListenableCompletableFuture<List<Peer>> waitForPeersWithServiceMask(final int numPeers, final int mask) {
+    public CompletableFuture<List<Peer>> waitForPeersWithServiceMask(final int numPeers, final int mask) {
         lock.lock();
         try {
             List<Peer> foundPeers = findPeersWithServiceMask(mask);
             if (foundPeers.size() >= numPeers) {
-                ListenableCompletableFuture<List<Peer>> f = new ListenableCompletableFuture<>();
+                CompletableFuture<List<Peer>> f = new CompletableFuture<>();
                 f.complete(foundPeers);
                 return f;
             }
-            final ListenableCompletableFuture<List<Peer>> future = new ListenableCompletableFuture<>();
+            final CompletableFuture<List<Peer>> future = new CompletableFuture<>();
             addConnectedEventListener(new PeerConnectedEventListener() {
                 @Override
                 public void onPeerConnected(Peer peer, int peerCount) {
@@ -2192,7 +2185,7 @@ public class PeerGroup implements TransactionBroadcaster {
      * peers. Once all connected peers have announced the transaction, the future available via the
      * {@link TransactionBroadcast#awaitRelayed()} ()} method will be completed. If anything goes
      * wrong the exception will be thrown when get() is called, or you can receive it via a callback on the
-     * {@link ListenableCompletableFuture}. This method returns immediately, so if you want it to block just call get() on the
+     * {@link CompletableFuture}. This method returns immediately, so if you want it to block just call get() on the
      * result.</p>
      *
      * <p>Optionally, peers will be dropped after they have been used for broadcasting the transaction and they have
@@ -2216,9 +2209,8 @@ public class PeerGroup implements TransactionBroadcaster {
             log.info("Transaction source unknown, setting to SELF: {}", tx.getTxId());
             tx.getConfidence().setSource(TransactionConfidence.Source.SELF);
         }
-        final TransactionBroadcast broadcast = new TransactionBroadcast(this, tx);
-        broadcast.setMinConnections(minConnections);
-        broadcast.setDropPeersAfterBroadcast(dropPeersAfterBroadcast && tx.getConfidence().numBroadcastPeers() == 0);
+        boolean dropPeersAfterBroadcastArg = dropPeersAfterBroadcast && tx.getConfidence().numBroadcastPeers() == 0;
+        final TransactionBroadcast broadcast = new TransactionBroadcast(this, tx, minConnections, dropPeersAfterBroadcastArg);
         // Send the TX to the wallet once we have a successful broadcast.
         broadcast.awaitRelayed().whenComplete((bcast, throwable) -> {
             if (bcast != null) {
@@ -2324,31 +2316,30 @@ public class PeerGroup implements TransactionBroadcaster {
         return maxOfMostFreq(heights);
     }
 
-    private static class Pair implements Comparable<Pair> {
+    private static class Pair {
         final int item;
-        int count = 0;
-        public Pair(int item) { this.item = item; }
-        // note that in this implementation compareTo() is not consistent with equals()
-        @Override public int compareTo(Pair o) { return -Integer.compare(count, o.count); }
+        final long count;
+        public Pair(int item, long count ) { this.item = item; this.count = count;}
     }
 
     static int maxOfMostFreq(List<Integer> items) {
         if (items.isEmpty())
             return 0;
-        // This would be much easier in a functional language (or in Java 8).
-        items = Ordering.natural().reverse().sortedCopy(items);
-        LinkedList<Pair> pairs = new LinkedList<>();
-        pairs.add(new Pair(items.get(0)));
-        for (int item : items) {
-            Pair pair = pairs.getLast();
-            if (pair.item != item)
-                pairs.add((pair = new Pair(item)));
-            pair.count++;
-        }
-        // pairs now contains a uniquified list of the sorted inputs, with counts for how often that item appeared.
-        // Now sort by how frequently they occur, and pick the most frequent. If the first place is tied between two,
-        // don't pick any.
-        Collections.sort(pairs);
+
+        // Create a map of value to count
+        Map<Integer, Long> countMap = items.stream()
+                .collect(Collectors.groupingBy(
+                        Function.identity(),        // classifier is identity function (producing `Integer` key)
+                        Collectors.counting()       // downstream reduction is counting (as a `Long`)
+                ));
+
+        // `pairs` will contain a sorted, uniquified list of the sorted inputs (as keys), with counts (as values)
+        // for how often that item appeared. If the first place is tied between two entries, don't pick any.
+        List<Pair> pairs = countMap.entrySet().stream()
+                .map(e -> new Pair(e.getKey(), e.getValue()))
+                .sorted(Comparator.comparingLong(e -> -e.count))    // negation for descending order
+                .collect(Collectors.toList());
+
         final Pair firstPair = pairs.get(0);
         if (pairs.size() == 1)
             return firstPair.item;
@@ -2393,7 +2384,7 @@ public class PeerGroup implements TransactionBroadcaster {
             if (peerHeight < mostCommonChainHeight || peerHeight > mostCommonChainHeight + 1)
                 continue;
             candidates.add(peer);
-            highestPriority = Math.max(highestPriority, getPriority(peer.peerAddress));
+            highestPriority = Math.max(highestPriority, getPriority(peer.getAddress()));
         }
         if (candidates.isEmpty())
             return null;
@@ -2401,7 +2392,7 @@ public class PeerGroup implements TransactionBroadcaster {
         // If there is a difference in priority, consider only the highest.
         for (Iterator<Peer> i = candidates.iterator(); i.hasNext(); ) {
             Peer peer = i.next();
-            if (getPriority(peer.peerAddress) < highestPriority)
+            if (getPriority(peer.getAddress()) < highestPriority)
                 i.remove();
         }
 
@@ -2414,6 +2405,7 @@ public class PeerGroup implements TransactionBroadcaster {
      * Returns the currently selected download peer. Bear in mind that it may have changed as soon as this method
      * returns. Can return null if no peer was selected.
      */
+    @Nullable
     public Peer getDownloadPeer() {
         lock.lock();
         try {

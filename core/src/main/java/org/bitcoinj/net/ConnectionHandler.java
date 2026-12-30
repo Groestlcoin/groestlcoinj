@@ -18,13 +18,12 @@ package org.bitcoinj.net;
 
 import com.google.common.base.Throwables;
 import org.bitcoinj.core.Message;
-import org.bitcoinj.utils.ListenableCompletableFuture;
 import org.bitcoinj.utils.Threading;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.Nullable;
-import javax.annotation.concurrent.GuardedBy;
+import org.jspecify.annotations.Nullable;
+import org.bitcoinj.core.internal.GuardedBy;
 import java.io.IOException;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
@@ -36,6 +35,7 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.ReentrantLock;
 
 import static org.bitcoinj.base.internal.Preconditions.checkState;
@@ -60,7 +60,7 @@ class ConnectionHandler implements MessageWriteTarget {
     @GuardedBy("lock") private final ByteBuffer readBuff;
     @GuardedBy("lock") private final SocketChannel channel;
     @GuardedBy("lock") private final SelectionKey key;
-    @GuardedBy("lock") StreamConnection connection;
+    @GuardedBy("lock") final StreamConnection connection;
     @GuardedBy("lock") private boolean closeCalled = false;
 
     @GuardedBy("lock") private long bytesToWriteRemaining = 0;
@@ -68,49 +68,36 @@ class ConnectionHandler implements MessageWriteTarget {
 
     private static class BytesAndFuture {
         public final ByteBuffer bytes;
-        public final ListenableCompletableFuture<Void> future;
+        public final CompletableFuture<Void> future;
 
-        public BytesAndFuture(ByteBuffer bytes, ListenableCompletableFuture<Void> future) {
+        public BytesAndFuture(ByteBuffer bytes, CompletableFuture<Void> future) {
             this.bytes = bytes;
             this.future = future;
         }
     }
 
-    private Set<ConnectionHandler> connectedHandlers;
+    // Set of ConnectionHandler that we need to remove ourselves from in connectionClosed()
+    private @Nullable final Set<ConnectionHandler> connectedHandlers;
 
-    public ConnectionHandler(StreamConnectionFactory connectionFactory, SelectionKey key) throws IOException {
-        this(connectionFactory.getNewConnection(((SocketChannel) key.channel()).socket().getInetAddress(), ((SocketChannel) key.channel()).socket().getPort()), key);
-        if (connection == null)
-            throw new IOException("Parser factory.getNewConnection returned null");
-    }
-
-    private ConnectionHandler(@Nullable StreamConnection connection, SelectionKey key) {
-        this.key = key;
-        this.channel = Objects.requireNonNull(((SocketChannel)key.channel()));
-        if (connection == null) {
-            readBuff = null;
-            return;
-        }
-        this.connection = connection;
-        readBuff = ByteBuffer.allocateDirect(Math.min(Math.max(connection.getMaxMessageSize(), BUFFER_SIZE_LOWER_BOUND), BUFFER_SIZE_UPPER_BOUND));
-        connection.setWriteTarget(this); // May callback into us (eg closeConnection() now)
-        connectedHandlers = null;
+    ConnectionHandler(StreamConnection connection, SelectionKey key) {
+        this(connection, null, key);
     }
 
     public ConnectionHandler(StreamConnection connection, SelectionKey key, Set<ConnectionHandler> connectedHandlers) {
-        this(Objects.requireNonNull(connection), key);
+        this(Objects.requireNonNull(connection), connectedHandlers, key);
+    }
 
-        // closeConnection() may have already happened because we invoked the other c'tor above, which called
-        // connection.setWriteTarget which might have re-entered already. In this case we shouldn't add ourselves
-        // to the connectedHandlers set.
-        lock.lock();
-        try {
-            this.connectedHandlers = connectedHandlers;
-            if (!closeCalled)
-                checkState(this.connectedHandlers.add(this));
-        } finally {
-            lock.unlock();
+    private ConnectionHandler(StreamConnection connection, @Nullable Set<ConnectionHandler> connectedHandlers, SelectionKey key) {
+        this.connection = Objects.requireNonNull(connection);
+        this.key = key;
+        this.channel = Objects.requireNonNull(((SocketChannel)key.channel()));
+        readBuff = ByteBuffer.allocateDirect(Math.min(Math.max(connection.getMaxMessageSize(), BUFFER_SIZE_LOWER_BOUND), BUFFER_SIZE_UPPER_BOUND));
+        this.connectedHandlers = connectedHandlers;
+        if (this.connectedHandlers != null) {
+            // Since we are doing this before setWriteTarget() we don't have to worry about closeCalled being true
+            checkState(this.connectedHandlers.add(this));
         }
+        connection.setWriteTarget(this); // May callback into us (e.g. closeConnection() now) -- so do last!
     }
 
     @GuardedBy("lock")
@@ -148,7 +135,7 @@ class ConnectionHandler implements MessageWriteTarget {
     }
 
     @Override
-    public ListenableCompletableFuture<Void> writeBytes(byte[] message) throws IOException {
+    public CompletableFuture<Void> writeBytes(byte[] message) throws IOException {
         boolean andUnlock = true;
         lock.lock();
         try {
@@ -161,7 +148,7 @@ class ConnectionHandler implements MessageWriteTarget {
                 throw new IOException("Outbound buffer overflowed");
             // Just dump the message onto the write buffer and call tryWriteBytes
             // TODO: Kill the needless message duplication when the write completes right away
-            final ListenableCompletableFuture<Void> future = new ListenableCompletableFuture<>();
+            final CompletableFuture<Void> future = new CompletableFuture<>();
             bytesToWrite.offer(new BytesAndFuture(ByteBuffer.wrap(Arrays.copyOf(message, message.length)), future));
             bytesToWriteRemaining += message.length;
             setWriteOps();
@@ -245,10 +232,13 @@ class ConnectionHandler implements MessageWriteTarget {
             if (key.isWritable())
                 handler.tryWriteBytes();
         } catch (Exception e) {
-            // This can happen eg if the channel closes while the thread is about to get killed
+            // This can happen e.g. if the channel closes while the thread is about to get killed
             // (ClosedByInterruptException), or if handler.connection.receiveBytes throws something
             Throwable t = Throwables.getRootCause(e);
-            log.warn("Error handling SelectionKey: {} {}", t.getClass().getName(), t.getMessage() != null ? t.getMessage() : "", e);
+            if (t instanceof CancelledKeyException)
+                log.info("Error handling SelectionKey: {}: {}", t.getClass().getName(), t.getMessage());
+            else
+                log.warn("Error handling SelectionKey: {}: {}", t.getClass().getName(), t.getMessage(), e);
             handler.closeConnection();
         }
     }

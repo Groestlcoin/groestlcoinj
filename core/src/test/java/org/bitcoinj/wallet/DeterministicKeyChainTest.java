@@ -17,7 +17,6 @@
 
 package org.bitcoinj.wallet;
 
-import com.google.common.collect.Lists;
 import org.bitcoinj.base.Network;
 import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.Address;
@@ -32,9 +31,11 @@ import org.bitcoinj.crypto.ChildNumber;
 import org.bitcoinj.crypto.DeterministicKey;
 import org.bitcoinj.crypto.HDKeyDerivation;
 import org.bitcoinj.crypto.HDPath;
+import org.bitcoinj.crypto.utils.MessageVerifyUtils;
 import org.bitcoinj.utils.BriefLogFormatter;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.listeners.AbstractKeyChainEventListener;
+import org.bitcoinj.protobuf.wallet.Protos;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -49,6 +50,7 @@ import java.nio.file.Paths;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -66,7 +68,7 @@ public class DeterministicKeyChainTest {
     private DeterministicKeyChain segwitChain;
     private DeterministicKeyChain bip44chain;
     private final byte[] ENTROPY = Sha256Hash.hash("don't use a string seed like this in real life".getBytes());
-    private static final HDPath BIP44_COIN_1_ACCOUNT_ZERO_PATH = HDPath.M(new ChildNumber(44, true),
+    private static final HDPath.HDPartialPath BIP44_COIN_1_ACCOUNT_ZERO_PATH = HDPath.partial(new ChildNumber(44, true),
             new ChildNumber(1, true), ChildNumber.ZERO_HARDENED);
 
     @Before
@@ -122,7 +124,7 @@ public class DeterministicKeyChainTest {
     @Test
     public void deriveAccountOne() {
         final Instant secs = Instant.ofEpochSecond(1389353062L);
-        final HDPath accountOne = HDPath.M(ChildNumber.ONE);
+        final HDPath.HDPartialPath accountOne = HDPath.partial(ChildNumber.ONE);
         DeterministicKeyChain chain1 = DeterministicKeyChain.builder().accountPath(accountOne)
                 .entropy(ENTROPY, secs).build();
         ECKey key1 = chain1.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS);
@@ -144,7 +146,7 @@ public class DeterministicKeyChainTest {
     @Test
     public void serializeAccountOne() throws Exception {
         Instant secs = Instant.ofEpochSecond(1389353062L);
-        final HDPath accountOne = HDPath.M(ChildNumber.ONE);
+        final HDPath.HDPartialPath accountOne = HDPath.partial(ChildNumber.ONE);
         DeterministicKeyChain chain1 = DeterministicKeyChain.builder().accountPath(accountOne)
                 .entropy(ENTROPY, secs).build();
         ECKey key1 = chain1.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS);
@@ -156,7 +158,7 @@ public class DeterministicKeyChainTest {
 
         List<Protos.Key> keys = chain1.serializeToProtobuf();
         chain1 = DeterministicKeyChain.fromProtobuf(keys, null).get(0);
-        assertEquals(accountOne, chain1.getAccountPath());
+        assertEquals(accountOne.asPrivate(), chain1.accountFullPath());
 
         ECKey key2 = chain1.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS);
         assertEquals("mnp2j9za5zMuz44vNxrJCXXhZsCdk5Sev5", key2.toAddress(ScriptType.P2PKH, TESTNET).toString());
@@ -175,7 +177,8 @@ public class DeterministicKeyChainTest {
     @Test
     public void signMessage() throws Exception {
         ECKey key = chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS);
-        key.verifyMessage("test", key.signMessage("test"));
+        Address address = key.toAddress(chain.getOutputScriptType(), TESTNET);
+        MessageVerifyUtils.verifyMessage(address, "test", key.signMessage("test", address.getOutputScriptType()));
     }
 
     @Test
@@ -251,7 +254,7 @@ public class DeterministicKeyChainTest {
         // Round trip the data back and forth to check it is preserved.
         int oldLookaheadSize = chain.getLookaheadSize();
         chain = DeterministicKeyChain.fromProtobuf(keys, null).get(0);
-        assertEquals(DeterministicKeyChain.ACCOUNT_ZERO_PATH, chain.getAccountPath());
+        assertEquals(DeterministicKeyChain.ACCOUNT_ZERO_PATH.asPrivate(), chain.accountFullPath());
         assertEquals(EXPECTED_SERIALIZATION, protoToString(chain.serializeToProtobuf()));
         assertEquals(key1, chain.findKeyFromPubHash(key1.getPubKeyHash()));
         assertEquals(key2, chain.findKeyFromPubHash(key2.getPubKeyHash()));
@@ -326,7 +329,7 @@ public class DeterministicKeyChainTest {
         // Round trip the data back and forth to check it is preserved.
         int oldLookaheadSize = bip44chain.getLookaheadSize();
         bip44chain = DeterministicKeyChain.fromProtobuf(keys, null).get(0);
-        assertEquals(BIP44_COIN_1_ACCOUNT_ZERO_PATH, bip44chain.getAccountPath());
+        assertEquals(BIP44_COIN_1_ACCOUNT_ZERO_PATH.asPrivate(), bip44chain.accountFullPath());
         assertEquals(EXPECTED_SERIALIZATION, protoToString(bip44chain.serializeToProtobuf()));
         assertEquals(key1, bip44chain.findKeyFromPubHash(key1.getPubKeyHash()));
         assertEquals(key2, bip44chain.findKeyFromPubHash(key2.getPubKeyHash()));
@@ -356,7 +359,7 @@ public class DeterministicKeyChainTest {
         DeterministicKey encKey2 = encChain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS);
         assertFalse(key1.isEncrypted());
         assertTrue(encKey1.isEncrypted());
-        assertEquals(encKey1.getPubKeyPoint(), key1.getPubKeyPoint());
+        assertEquals(encKey1.getW(), key1.getW());
         final AesKey aesKey = Objects.requireNonNull(encChain.getKeyCrypter()).deriveKey("open secret");
         encKey1.sign(Sha256Hash.ZERO_HASH, aesKey);
         encKey2.sign(Sha256Hash.ZERO_HASH, aesKey);
@@ -374,7 +377,7 @@ public class DeterministicKeyChainTest {
 
         // Round-trip to ensure de/serialization works and that we can store two chains and they both deserialize.
         List<Protos.Key> serialized = encChain.serializeToProtobuf();
-        List<Protos.Key> doubled = Lists.newArrayListWithExpectedSize(serialized.size() * 2);
+        List<Protos.Key> doubled = new ArrayList<>(serialized.size() * 2);
         doubled.addAll(serialized);
         doubled.addAll(serialized);
         final List<DeterministicKeyChain> chains = DeterministicKeyChain.fromProtobuf(doubled, encChain.getKeyCrypter());
@@ -389,8 +392,8 @@ public class DeterministicKeyChainTest {
         DeterministicKeyChain decChain = encChain.toDecrypted("open secret");
         DeterministicKey decKey1 = decChain.findKeyFromPubHash(encKey1.getPubKeyHash());
         DeterministicKey decKey2 = decChain.findKeyFromPubHash(encKey2.getPubKeyHash());
-        assertEquals(decKey1.getPubKeyPoint(), encKey1.getPubKeyPoint());
-        assertEquals(decKey2.getPubKeyPoint(), encKey2.getPubKeyPoint());
+        assertEquals(decKey1.getW(), encKey1.getW());
+        assertEquals(decKey2.getW(), encKey2.getW());
         assertFalse(decKey1.isEncrypted());
         assertFalse(decKey2.isEncrypted());
         assertNotEquals(encKey1.getParent(), decKey1.getParent());   // parts of a different hierarchy
@@ -418,10 +421,10 @@ public class DeterministicKeyChainTest {
         chain.setLookaheadSize(10);
         chain.maybeLookAhead();
 
-        assertEquals(key1.getPubKeyPoint(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
-        assertEquals(key2.getPubKeyPoint(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
+        assertEquals(key1.getW(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
+        assertEquals(key2.getW(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
         final DeterministicKey key = chain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key3.getPubKeyPoint(), key.getPubKeyPoint());
+        assertEquals(key3.getW(), key.getW());
         try {
             // Can't sign with a key from a watching chain.
             key.sign(Sha256Hash.ZERO_HASH);
@@ -433,9 +436,9 @@ public class DeterministicKeyChainTest {
         List<Protos.Key> serialization = chain.serializeToProtobuf();
         checkSerialization(serialization, "watching-wallet-serialization.txt");
         chain = DeterministicKeyChain.fromProtobuf(serialization, null).get(0);
-        assertEquals(DeterministicKeyChain.ACCOUNT_ZERO_PATH, chain.getAccountPath());
+        assertEquals(DeterministicKeyChain.ACCOUNT_ZERO_PATH.asPublic(), chain.accountFullPath());
         final DeterministicKey rekey4 = chain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key4.getPubKeyPoint(), rekey4.getPubKeyPoint());
+        assertEquals(key4.getW(), rekey4.getW());
     }
 
     @Test
@@ -447,7 +450,7 @@ public class DeterministicKeyChainTest {
         DeterministicKey key4 = bip44chain.getKey(KeyChain.KeyPurpose.CHANGE);
 
         DeterministicKey watchingKey = bip44chain.getWatchingKey();
-        watchingKey = watchingKey.dropPrivateBytes().dropParent();
+        watchingKey = watchingKey.withoutPrivateKey().withoutParent();
         watchingKey.setCreationTime(Instant.ofEpochSecond(100000));
         chain = DeterministicKeyChain.builder().watch(watchingKey).outputScriptType(bip44chain.getOutputScriptType())
                 .build();
@@ -455,10 +458,10 @@ public class DeterministicKeyChainTest {
         chain.setLookaheadSize(10);
         chain.maybeLookAhead();
 
-        assertEquals(key1.getPubKeyPoint(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
-        assertEquals(key2.getPubKeyPoint(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
+        assertEquals(key1.getW(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
+        assertEquals(key2.getW(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
         final DeterministicKey key = chain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key3.getPubKeyPoint(), key.getPubKeyPoint());
+        assertEquals(key3.getW(), key.getW());
         try {
             // Can't sign with a key from a watching chain.
             key.sign(Sha256Hash.ZERO_HASH);
@@ -470,15 +473,15 @@ public class DeterministicKeyChainTest {
         List<Protos.Key> serialization = chain.serializeToProtobuf();
         checkSerialization(serialization, "watching-wallet-arbitrary-path-serialization.txt");
         chain = DeterministicKeyChain.fromProtobuf(serialization, null).get(0);
-        assertEquals(BIP44_COIN_1_ACCOUNT_ZERO_PATH, chain.getAccountPath());
+        assertEquals(BIP44_COIN_1_ACCOUNT_ZERO_PATH.asPublic(), chain.accountFullPath());
         final DeterministicKey rekey4 = chain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key4.getPubKeyPoint(), rekey4.getPubKeyPoint());
+        assertEquals(key4.getW(), rekey4.getW());
     }
 
     @Test
     public void watchingChainAccountOne() throws UnreadableWalletException {
         TimeUtils.setMockClock();
-        final HDPath accountOne = HDPath.M(ChildNumber.ONE);
+        final HDPath.HDPartialPath accountOne = HDPath.partial(ChildNumber.ONE);
         DeterministicKeyChain chain1 = DeterministicKeyChain.builder().accountPath(accountOne)
                 .seed(chain.getSeed()).build();
         DeterministicKey key1 = chain1.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS);
@@ -493,15 +496,15 @@ public class DeterministicKeyChainTest {
         watchingKey.setCreationTime(Instant.ofEpochSecond(100000));
         chain = DeterministicKeyChain.builder().watch(watchingKey).outputScriptType(chain1.getOutputScriptType())
                 .build();
-        assertEquals(accountOne, chain.getAccountPath());
+        assertEquals(accountOne.asPublic(), chain.accountFullPath());
         assertEquals(Instant.ofEpochSecond(100000), chain.earliestKeyCreationTime());
         chain.setLookaheadSize(10);
         chain.maybeLookAhead();
 
-        assertEquals(key1.getPubKeyPoint(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
-        assertEquals(key2.getPubKeyPoint(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
+        assertEquals(key1.getW(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
+        assertEquals(key2.getW(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
         final DeterministicKey key = chain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key3.getPubKeyPoint(), key.getPubKeyPoint());
+        assertEquals(key3.getW(), key.getW());
         try {
             // Can't sign with a key from a watching chain.
             key.sign(Sha256Hash.ZERO_HASH);
@@ -513,9 +516,9 @@ public class DeterministicKeyChainTest {
         List<Protos.Key> serialization = chain.serializeToProtobuf();
         checkSerialization(serialization, "watching-wallet-serialization-account-one.txt");
         chain = DeterministicKeyChain.fromProtobuf(serialization, null).get(0);
-        assertEquals(accountOne, chain.getAccountPath());
+        assertEquals(accountOne.asPublic(), chain.accountFullPath());
         final DeterministicKey rekey4 = chain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key4.getPubKeyPoint(), rekey4.getPubKeyPoint());
+        assertEquals(key4.getW(), rekey4.getW());
     }
 
     @Test
@@ -539,10 +542,10 @@ public class DeterministicKeyChainTest {
         segwitChain.setLookaheadSize(10);
         segwitChain.maybeLookAhead();
 
-        assertEquals(key1.getPubKeyPoint(), segwitChain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
-        assertEquals(key2.getPubKeyPoint(), segwitChain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
+        assertEquals(key1.getW(), segwitChain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
+        assertEquals(key2.getW(), segwitChain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
         final DeterministicKey key = segwitChain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key3.getPubKeyPoint(), key.getPubKeyPoint());
+        assertEquals(key3.getW(), key.getW());
         try {
             // Can't sign with a key from a watching chain.
             key.sign(Sha256Hash.ZERO_HASH);
@@ -554,10 +557,10 @@ public class DeterministicKeyChainTest {
         List<Protos.Key> serialization = segwitChain.serializeToProtobuf();
         checkSerialization(serialization, "watching-wallet-p2wpkh-serialization.txt");
         final DeterministicKeyChain chain = DeterministicKeyChain.fromProtobuf(serialization, null).get(0);
-        assertEquals(DeterministicKeyChain.ACCOUNT_ONE_PATH, chain.getAccountPath());
+        assertEquals(DeterministicKeyChain.ACCOUNT_ONE_PATH.asPublic(), chain.accountFullPath());
         assertEquals(ScriptType.P2WPKH, chain.getOutputScriptType());
         final DeterministicKey rekey4 = segwitChain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key4.getPubKeyPoint(), rekey4.getPubKeyPoint());
+        assertEquals(key4.getW(), rekey4.getW());
     }
 
     @Test
@@ -580,30 +583,30 @@ public class DeterministicKeyChainTest {
         chain.setLookaheadSize(10);
         chain.maybeLookAhead();
 
-        assertEquals(key1.getPubKeyPoint(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
-        assertEquals(key2.getPubKeyPoint(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
+        assertEquals(key1.getW(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
+        assertEquals(key2.getW(), chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
         final DeterministicKey key = chain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key3.getPubKeyPoint(), key.getPubKeyPoint());
+        assertEquals(key3.getW(), key.getW());
         try {
             // We can sign with a key from a spending chain.
             key.sign(Sha256Hash.ZERO_HASH);
         } catch (ECKey.MissingPrivateKeyException e) {
             fail();
         }
-        // Test we can serialize and deserialize a watching chain OK.
+        // Test we can serialize and deserialize a spending chain OK.
         List<Protos.Key> serialization = chain.serializeToProtobuf();
         checkSerialization(serialization, "spending-wallet-serialization.txt");
         chain = DeterministicKeyChain.fromProtobuf(serialization, null).get(0);
-        assertEquals(DeterministicKeyChain.ACCOUNT_ZERO_PATH, chain.getAccountPath());
+        assertEquals(DeterministicKeyChain.ACCOUNT_ZERO_PATH.asPrivate(), chain.accountFullPath());
         final DeterministicKey rekey4 = chain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(key4.getPubKeyPoint(), rekey4.getPubKeyPoint());
+        assertEquals(key4.getW(), rekey4.getW());
     }
 
     @Test
     public void spendingChainAccountTwo() throws UnreadableWalletException {
         TimeUtils.setMockClock();
         Instant secs = Instant.ofEpochSecond(1389353062L);
-        final HDPath accountTwo = HDPath.M(new ChildNumber(2, true));
+        final HDPath.HDPartialPath accountTwo = HDPath.partial(new ChildNumber(2, true));
         chain = DeterministicKeyChain.builder().accountPath(accountTwo).entropy(ENTROPY, secs).build();
         DeterministicKey firstReceiveKey = chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS);
         DeterministicKey secondReceiveKey = chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS);
@@ -619,7 +622,7 @@ public class DeterministicKeyChainTest {
         watchingKey.setCreationTime(secs);
         chain = DeterministicKeyChain.builder().spend(watchingKey).outputScriptType(chain.getOutputScriptType())
                 .build();
-        assertEquals(accountTwo, chain.getAccountPath());
+        assertEquals(accountTwo.asPrivate(), chain.accountFullPath());
         assertEquals(secs, chain.earliestKeyCreationTime());
         chain.setLookaheadSize(10);
         chain.maybeLookAhead();
@@ -655,12 +658,12 @@ public class DeterministicKeyChainTest {
 
         //Simulate Wallet.fromMasterKey(params, coinLevelKey, 0)
         DeterministicKey accountKey = HDKeyDerivation.deriveChildKey(coinLevelKey, new ChildNumber(0, true));
-        accountKey = accountKey.dropParent();
-        accountKey.setCreationTime(watchingKey.creationTime().get());
+        accountKey = accountKey.withoutParent();
+        accountKey.setCreationTime(watchingKey.getCreationTime().get());
         KeyChainGroup group = KeyChainGroup.builder(network).addChain(DeterministicKeyChain.builder().spend(accountKey)
                 .outputScriptType(bip44chain.getOutputScriptType()).build()).build();
         DeterministicKeyChain fromMasterKeyChain = group.getActiveKeyChain();
-        assertEquals(BIP44_COIN_1_ACCOUNT_ZERO_PATH, fromMasterKeyChain.getAccountPath());
+        assertEquals(BIP44_COIN_1_ACCOUNT_ZERO_PATH.asPrivate(), fromMasterKeyChain.accountFullPath());
         assertEquals(secs, fromMasterKeyChain.earliestKeyCreationTime());
         fromMasterKeyChain.setLookaheadSize(10);
         fromMasterKeyChain.maybeLookAhead();
@@ -684,10 +687,10 @@ public class DeterministicKeyChainTest {
                                          DeterministicKeyChain keyChain, String serializationFile) throws UnreadableWalletException {
 
         //verify that the keys are the same as the keyChain
-        assertEquals(firstReceiveKey.getPubKeyPoint(), keyChain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
-        assertEquals(secondReceiveKey.getPubKeyPoint(), keyChain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getPubKeyPoint());
+        assertEquals(firstReceiveKey.getW(), keyChain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
+        assertEquals(secondReceiveKey.getW(), keyChain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS).getW());
         final DeterministicKey key = keyChain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(firstChangeKey.getPubKeyPoint(), key.getPubKeyPoint());
+        assertEquals(firstChangeKey.getW(), key.getW());
 
         try {
             key.sign(Sha256Hash.ZERO_HASH);
@@ -707,15 +710,15 @@ public class DeterministicKeyChainTest {
         checkSerialization(serialization, serializationFile);
         assertEquals(secs, keyChain.earliestKeyCreationTime());
         final DeterministicKey nextChangeKey = keyChain.getKey(KeyChain.KeyPurpose.CHANGE);
-        assertEquals(secondChangeKey.getPubKeyPoint(), nextChangeKey.getPubKeyPoint());
+        assertEquals(secondChangeKey.getW(), nextChangeKey.getW());
     }
 
     @Test(expected = IllegalStateException.class)
     public void watchingCannotEncrypt() {
         final DeterministicKey accountKey = chain.getKeyByPath(DeterministicKeyChain.ACCOUNT_ZERO_PATH);
-        chain = DeterministicKeyChain.builder().watch(accountKey.dropPrivateBytes().dropParent())
+        chain = DeterministicKeyChain.builder().watch(accountKey.withoutPrivateKey().withoutParent())
                 .outputScriptType(chain.getOutputScriptType()).build();
-        assertEquals(DeterministicKeyChain.ACCOUNT_ZERO_PATH, chain.getAccountPath());
+        assertEquals(DeterministicKeyChain.ACCOUNT_ZERO_PATH.asPublic(), chain.accountFullPath());
         chain = chain.toEncrypted("this doesn't make any sense");
     }
 
@@ -745,7 +748,7 @@ public class DeterministicKeyChainTest {
         DeterministicKey[] keys = new DeterministicKey[100];
         for (int i = 0; i < keys.length; i++)
             keys[i] = chain.getKey(KeyChain.KeyPurpose.RECEIVE_FUNDS);
-        chain = DeterministicKeyChain.builder().watch(chain.getWatchingKey().dropPrivateBytes().dropParent())
+        chain = DeterministicKeyChain.builder().watch(chain.getWatchingKey().withoutPrivateKey().withoutParent())
                 .outputScriptType(chain.getOutputScriptType()).build();
         int e = chain.numBloomFilterEntries();
         BloomFilter filter = chain.getFilter(e, 0.001, 1);
@@ -794,5 +797,16 @@ public class DeterministicKeyChainTest {
         } catch (IOException | URISyntaxException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    @Test
+    public void testToString() {
+        DeterministicSeed seed = DeterministicSeed.ofMnemonic("correct horse battery staple", "", Instant.ofEpochSecond(1000L));
+        DeterministicKeyChain chain = DeterministicKeyChain.builder().seed(seed).build();
+
+        String str = chain.toString();
+        assertTrue("Output should contain class name", str.contains("DeterministicKeyChain"));
+        assertFalse("Security Fail: toString() leaked the mnemonic!", str.contains("correct horse battery staple"));
+        assertFalse("Security Fail: toString() leaked the xprv (private key)!", str.contains("xprv"));
     }
 }

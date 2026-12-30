@@ -17,45 +17,46 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.util.concurrent.AtomicDouble;
 import org.bitcoinj.base.Address;
 import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.crypto.ECKey;
+import org.bitcoinj.store.BlockStoreException;
 import org.bitcoinj.testing.FakeTxBuilder;
-import org.bitcoinj.testing.InboundMessageQueuer;
-import org.bitcoinj.testing.TestWithPeerGroup;
+import org.bitcoinj.test.integration.peer.InboundMessageQueuer;
+import org.bitcoinj.test.integration.peer.TestWithPeerGroup;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.SendRequest;
 import org.bitcoinj.wallet.Wallet;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 
+import static java.lang.Double.longBitsToDouble;
 import static org.bitcoinj.base.Coin.CENT;
 import static org.bitcoinj.base.Coin.COIN;
 import static org.bitcoinj.base.Coin.FIFTY_COINS;
 import static org.bitcoinj.base.Coin.valueOf;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@RunWith(value = Parameterized.class)
+@ParameterizedClass
+@MethodSource("parameters")
 public class TransactionBroadcastTest extends TestWithPeerGroup {
-    @Parameterized.Parameters
     public static Collection<ClientType[]> parameters() {
         return Arrays.asList(new ClientType[] {ClientType.NIO_CLIENT_MANAGER},
                              new ClientType[] {ClientType.BLOCKING_CLIENT_MANAGER});
@@ -66,8 +67,8 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
     }
 
     @Override
-    @Before
-    public void setUp() throws Exception {
+    @BeforeEach
+    public void setUp() throws BlockStoreException, IOException {
         TimeUtils.setMockClock(); // Use mock clock
         super.setUp();
         // Fix the random permutation that TransactionBroadcast uses to shuffle the peers.
@@ -77,7 +78,7 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
     }
 
     @Override
-    @After
+    @AfterEach
     public void tearDown() {
         super.tearDown();
         TimeUtils.clearMockClock();
@@ -89,11 +90,11 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
         Transaction tx = FakeTxBuilder.createFakeTx(TESTNET.network());
         tx.getConfidence().setSource(TransactionConfidence.Source.SELF);
         TransactionBroadcast broadcast = new TransactionBroadcast(peerGroup, tx);
-        final AtomicDouble lastProgress = new AtomicDouble();
-        broadcast.setProgressCallback(lastProgress::set);
+        final AtomicLong lastProgress = new AtomicLong();
+        broadcast.setProgressCallback(atomicCallback(lastProgress));
         CompletableFuture<TransactionBroadcast> future = broadcast.broadcastAndAwaitRelay();
         assertFalse(future.isDone());
-        assertEquals(0.0, lastProgress.get(), 0.0);
+        assertEquals(0.0, longBitsToDouble(lastProgress.get()), 0.0);
         // We expect two peers to receive a tx message, and at least one of the others must announce for the future to
         // complete successfully.
         Message[] messages = {
@@ -109,11 +110,11 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
         assertNull(messages[2]);
         Threading.waitForUserCode();
         assertFalse(future.isDone());
-        assertEquals(0.0, lastProgress.get(), 0.0);
-        inbound(channels[1], InventoryMessage.with(tx));
+        assertEquals(0.0, longBitsToDouble(lastProgress.get()), 0.0);
+        inbound(channels[1], InventoryMessage.ofTransactions(tx));
         future.get();
         Threading.waitForUserCode();
-        assertEquals(1.0, lastProgress.get(), 0.0);
+        assertEquals(1.0, longBitsToDouble(lastProgress.get()), 0.0);
         // There is no response from the Peer as it has nothing to do.
         assertNull(outbound(channels[1]));
     }
@@ -127,32 +128,11 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
         Transaction tx = FakeTxBuilder.createFakeTx(TESTNET.network(), CENT, address);
         tx.getConfidence().setSource(TransactionConfidence.Source.SELF);
         TransactionBroadcast broadcast = peerGroup.broadcastTransaction(tx);
-        inbound(channels[1], InventoryMessage.with(tx));
+        inbound(channels[1], InventoryMessage.ofTransactions(tx));
         pingAndWait(channels[1]);
-        final AtomicDouble p = new AtomicDouble();
-        broadcast.setProgressCallback(p::set, Threading.SAME_THREAD);
+        final AtomicLong p = new AtomicLong();
+        broadcast.setProgressCallback(atomicCallback(p), Threading.SAME_THREAD);
         assertEquals(1.0, p.get(), 0.01);
-    }
-
-    @Test
-    public void rejectHandling() throws Exception {
-        InboundMessageQueuer[] channels = { connectPeer(0), connectPeer(1), connectPeer(2), connectPeer(3), connectPeer(4) };
-        Transaction tx = FakeTxBuilder.createFakeTx(TESTNET.network());
-        TransactionBroadcast broadcast = new TransactionBroadcast(peerGroup, tx);
-        CompletableFuture<TransactionBroadcast> future = broadcast.broadcastAndAwaitRelay();
-        // 0 and 3 are randomly selected to receive the broadcast.
-        assertEquals(tx, outbound(channels[1]));
-        assertEquals(tx, outbound(channels[2]));
-        assertEquals(tx, outbound(channels[4]));
-        RejectMessage reject = new RejectMessage(RejectMessage.RejectCode.DUST, tx.getTxId(), "tx", "dust");
-        inbound(channels[1], reject);
-        inbound(channels[4], reject);
-        try {
-            future.get();
-            fail();
-        } catch (ExecutionException e) {
-            assertEquals(RejectedTransactionException.class, e.getCause().getClass());
-        }
     }
 
     @Test
@@ -163,14 +143,14 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
         connectPeer(2);
 
         // Send ourselves a bit of money.
-        Block b1 = FakeTxBuilder.makeSolvedTestBlock(blockStore, address);
+        Block b1 = FakeTxBuilder.makeTestBlock(blockStore, address);
         inbound(p1, b1);
         assertNull(outbound(p1));
         assertEquals(FIFTY_COINS, wallet.getBalance());
 
         // Now create a spend, and expect the announcement on p1.
-        Address dest = new ECKey().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
-        Wallet.SendResult sendResult = wallet.sendCoins(peerGroup, dest, COIN);
+        Address dest = ECKey.random().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
+        TransactionBroadcast sendResult = wallet.sendCoins(peerGroup, dest, COIN);
         assertFalse(sendResult.awaitRelayed().isDone());
         Transaction t1;
         {
@@ -202,7 +182,7 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
         InboundMessageQueuer p2 = connectPeer(2);
 
         // Send ourselves a bit of money.
-        Block b1 = FakeTxBuilder.makeSolvedTestBlock(blockStore, address);
+        Block b1 = FakeTxBuilder.makeTestBlock(blockStore, address);
         inbound(p1, b1);
         pingAndWait(p1);
         assertNull(outbound(p1));
@@ -213,8 +193,8 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
         wallet.addTransactionConfidenceEventListener((wallet, tx) -> transactions[0] = tx);
 
         // Now create a spend, and expect the announcement on p1.
-        Address dest = new ECKey().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
-        Wallet.SendResult sendResult = wallet.sendCoins(peerGroup, dest, COIN);
+        Address dest = ECKey.random().toAddress(ScriptType.P2PKH, BitcoinNetwork.TESTNET);
+        TransactionBroadcast sendResult = wallet.sendCoins(peerGroup, dest, COIN);
         assertNotNull(sendResult.transaction());
         Threading.waitForUserCode();
         assertFalse(sendResult.awaitRelayed().isDone());
@@ -232,10 +212,9 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
         }
         assertNotNull(t1);
         // 49 BTC in change.
-        assertEquals(valueOf(49, 0), t1.getValueSentToMe(wallet));
+        assertEquals(valueOf(49, 0), wallet.getValueSentToMe(t1));
         // The future won't complete until it's heard back from the network on p2.
-        InventoryMessage inv = new InventoryMessage();
-        inv.addTransaction(t1);
+        InventoryMessage inv = InventoryMessage.ofTransactions(t1);
         inbound(p2, inv);
         pingAndWait(p2);
         Threading.waitForUserCode();
@@ -257,5 +236,10 @@ public class TransactionBroadcastTest extends TestWithPeerGroup {
         peerGroup.addWallet(wallet);
         // Transaction announced to the first peer. No extra Bloom filter because no change address was needed.
         assertEquals(t3.getTxId(), ((Transaction) outbound(p1)).getTxId());
+    }
+
+    // Adapt an AtomicLong to be a TransactionBroadcast.ProgressCallback for use in tests
+    private TransactionBroadcast.ProgressCallback atomicCallback(AtomicLong atomicLong) {
+        return (double d) -> atomicLong.set(Double.doubleToRawLongBits(d));
     }
 }
