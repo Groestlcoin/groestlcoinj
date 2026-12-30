@@ -39,6 +39,7 @@ import org.bitcoinj.utils.ListenerRegistration;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.listeners.CurrentKeyChangeEventListener;
 import org.bitcoinj.wallet.listeners.KeyChainEventListener;
+import org.bitcoinj.protobuf.wallet.Protos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -109,7 +110,7 @@ public class KeyChainGroup implements KeyBag {
          * <p>In the case of P2PKH, just a P2PKH chain is created and activated which is then the default chain for fresh
          * addresses. It can be upgraded to P2WPKH later.</p>
          * <p>In the case of P2WPKH, both a P2PKH and a P2WPKH chain are created and activated, the latter being the default
-         * chain. This behaviour will likely be changed with bitcoinj 0.16 such that only a P2WPKH chain is created and
+         * chain. This behaviour will likely be changed in future such that only a P2WPKH chain is created and
          * activated.</p>
          * @param outputScriptType type of addresses (aka output scripts) to generate for receiving
          */
@@ -125,7 +126,7 @@ public class KeyChainGroup implements KeyBag {
          * <p>In the case of P2PKH, just a P2PKH chain is created and activated which is then the default chain for fresh
          * addresses. It can be upgraded to P2WPKH later.</p>
          * <p>In the case of P2WPKH, both a P2PKH and a P2WPKH chain are created and activated, the latter being the default
-         * chain. This behaviour will likely be changed with bitcoinj 0.16 such that only a P2WPKH chain is created and
+         * chain. This behaviour will likely be changed in future such that only a P2WPKH chain is created and
          * activated.</p>
          * @param seed deterministic seed to derive all keys from
          * @param outputScriptType type of addresses (aka output scripts) to generate for receiving
@@ -484,7 +485,7 @@ public class KeyChainGroup implements KeyBag {
 
     /**
      * Returns the key chain that's used for generation of default fresh/current keys. This is always the newest
-     * deterministic chain. If no deterministic chain is present but imported keys instead, a deterministic upgrate is
+     * deterministic chain. If no deterministic chain is present but imported keys instead, a deterministic upgrade is
      * tried.
      */
     public final DeterministicKeyChain getActiveKeyChain() {
@@ -975,7 +976,7 @@ public class KeyChainGroup implements KeyBag {
     }
 
     /**
-     * <p>This method will upgrade the wallet along the following path: {@code Basic --> P2PKH --> P2WPKH}</p>
+     * <p>This method will upgrade the wallet along the following path: {@code P2PKH --> P2WPKH}</p>
      * <p>It won't skip any steps in that upgrade path because the user might be restoring from a backup and
      * still expects money on the P2PKH chain.</p>
      * <p>It will extract and reuse the seed from the current wallet, so that a fresh backup isn't required

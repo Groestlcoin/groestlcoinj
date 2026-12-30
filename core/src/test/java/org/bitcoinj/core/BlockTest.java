@@ -320,13 +320,14 @@ public class BlockTest {
     @Test
     public void parseBlockWithHugeDeclaredTransactionsSize() {
         Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
-        Block block = new Block(1, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, 1, 1, 1, new ArrayList<Transaction>()) {
+        Block block = new Block(1, Sha256Hash.ZERO_HASH, Sha256Hash.ZERO_HASH, Instant.ofEpochSecond(1), 1, 1,
+                new ArrayList<Transaction>()) {
             @Override
             protected void bitcoinSerializeToStream(OutputStream stream) throws IOException {
                 ByteUtils.writeInt32LE(getVersion(), stream);
                 stream.write(getPrevBlockHash().serialize());
                 stream.write(getMerkleRoot().serialize());
-                ByteUtils.writeInt32LE(getTimeSeconds(), stream);
+                ByteUtils.writeInt32LE(time().getEpochSecond(), stream);
                 ByteUtils.writeInt32LE(getDifficultyTarget(), stream);
                 ByteUtils.writeInt32LE(getNonce(), stream);
 
@@ -344,10 +345,7 @@ public class BlockTest {
 
     @Test
     public void testGenesisBlock() {
-        Block genesisBlock = Block.createGenesis();
-        genesisBlock.setDifficultyTarget(0x1d00ffffL);
-        genesisBlock.setTime(Instant.ofEpochSecond(1231006505L));
-        genesisBlock.setNonce(2083236893);
+        Block genesisBlock = Block.createGenesis(Instant.ofEpochSecond(1231006505L), 0x1d00ffffL, 2083236893);
         assertEquals(Sha256Hash.wrap("f1ddcd0c453ebd8f79f12bd2cad35048c46de619eba05441f581c3f9643428f7"), genesisBlock.getHash());
     }
 }

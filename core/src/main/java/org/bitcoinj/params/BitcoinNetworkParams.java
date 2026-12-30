@@ -230,7 +230,7 @@ public abstract class BitcoinNetworkParams extends NetworkParameters {
             log.info("Difficulty transition traversal took {}", watch);
 
         Block blockIntervalAgo = cursor.getHeader();
-        int timespan = (int) (prev.getTimeSeconds() - blockIntervalAgo.getTimeSeconds());
+        int timespan = (int) (prev.time().getEpochSecond() - blockIntervalAgo.time().getEpochSecond());
         // Limit the adjustment step.
         final int targetTimespan = this.getTargetTimespan();
         if (timespan < targetTimespan / 4)
@@ -280,7 +280,7 @@ public abstract class BitcoinNetworkParams extends NetworkParameters {
 
     @Override
     public BitcoinSerializer getSerializer() {
-        return new BitcoinSerializer(this);
+        return new BitcoinSerializer(network);
     }
 
     @Override

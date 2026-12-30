@@ -57,7 +57,7 @@ import static org.junit.Assert.fail;
 
 @RunWith(value = Parameterized.class)
 public class FilteredBlockAndPartialMerkleTreeTest extends TestWithPeerGroup {
-    private static final BitcoinSerializer SERIALIZER = new BitcoinSerializer(TESTNET);
+    private static final BitcoinSerializer SERIALIZER = new BitcoinSerializer(BitcoinNetwork.TESTNET);
 
     @Parameterized.Parameters
     public static Collection<ClientType[]> parameters() {
@@ -112,7 +112,7 @@ public class FilteredBlockAndPartialMerkleTreeTest extends TestWithPeerGroup {
 
     @Test
     public void createFilteredBlock() throws Exception {
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         ECKey key1 = new ECKey();
         ECKey key2 = new ECKey();
         Transaction tx1 = FakeTxBuilder.createFakeTx(Coin.COIN,  key1);
@@ -189,8 +189,7 @@ public class FilteredBlockAndPartialMerkleTreeTest extends TestWithPeerGroup {
         InboundMessageQueuer p1 = connectPeer(1);
         assertEquals(1, peerGroup.numConnectedPeers());
         // Send an inv for block 100001
-        InventoryMessage inv = new InventoryMessage();
-        inv.addBlock(block);
+        InventoryMessage inv = InventoryMessage.ofBlocks(block);
         inbound(p1, inv);
         
         // Check that we properly requested the correct FilteredBlock
@@ -247,8 +246,8 @@ public class FilteredBlockAndPartialMerkleTreeTest extends TestWithPeerGroup {
             }
 
             @Override
-            public int getMessageSize() {
-                return super.getMessageSize() + 4; // adjust for the longer VarInt
+            public int messageSize() {
+                return super.messageSize() + 4; // adjust for the longer VarInt
             }
         };
         byte[] serializedPmt = pmt.serialize();

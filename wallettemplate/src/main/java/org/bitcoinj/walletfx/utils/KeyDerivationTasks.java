@@ -16,17 +16,15 @@
 
 package org.bitcoinj.walletfx.utils;
 
-import org.bitcoinj.crypto.AesKey;
-import org.bitcoinj.crypto.KeyCrypterScrypt;
-import com.google.common.util.concurrent.Uninterruptibles;
+import jakarta.annotation.Nullable;
 import javafx.beans.property.ReadOnlyDoubleProperty;
 import javafx.concurrent.Task;
+import org.bitcoinj.crypto.AesKey;
+import org.bitcoinj.crypto.KeyCrypterScrypt;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.annotation.*;
 import java.time.Duration;
-import java.util.concurrent.TimeUnit;
 
 import static org.bitcoinj.walletfx.utils.GuiUtils.checkGuiThread;
 
@@ -35,6 +33,8 @@ import static org.bitcoinj.walletfx.utils.GuiUtils.checkGuiThread;
  */
 public class KeyDerivationTasks {
     private static final Logger log = LoggerFactory.getLogger(KeyDerivationTasks.class);
+    // 60fps would require a 16 millisecond value here.
+    private static final Duration PROGRESS_UPDATE_INTERVAL = Duration.ofMillis(20);
 
     public final Task<AesKey> keyDerivationTask;
     public final ReadOnlyDoubleProperty progress;
@@ -76,8 +76,7 @@ public class KeyDerivationTasks {
                         double progress = (curTime - startTime) / (double) targetTimeMillis;
                         updateProgress(progress, 1.0);
 
-                        // 60fps would require 16msec sleep here.
-                        Uninterruptibles.sleepUninterruptibly(20, TimeUnit.MILLISECONDS);
+                        Thread.sleep(PROGRESS_UPDATE_INTERVAL.toMillis());
                     }
                     // Wait for the encryption thread before switching back to main UI.
                     updateProgress(1.0, 1.0);

@@ -17,7 +17,6 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.collect.Lists;
 import org.bitcoinj.base.Address;
 import org.bitcoinj.base.Coin;
 import org.bitcoinj.base.ScriptType;
@@ -247,8 +246,7 @@ public class PeerGroupTest extends TestWithPeerGroup {
 
         Coin value = COIN;
         Transaction t1 = FakeTxBuilder.createFakeTx(UNITTEST.network(), value, address);
-        InventoryMessage inv = new InventoryMessage();
-        inv.addTransaction(t1);
+        InventoryMessage inv = InventoryMessage.ofTransactions(t1);
 
         // Note: we start with p2 here to verify that transactions are downloaded from whichever peer announces first
         // which does not have to be the same as the download peer (which is really the "block download peer").
@@ -287,8 +285,7 @@ public class PeerGroupTest extends TestWithPeerGroup {
 
         Coin value = COIN;
         Transaction t1 = FakeTxBuilder.createFakeTx(UNITTEST.network(), value, address2);
-        InventoryMessage inv = new InventoryMessage();
-        inv.addTransaction(t1);
+        InventoryMessage inv = InventoryMessage.ofTransactions(t1);
 
         inbound(p1, inv);
         assertTrue(outbound(p1) instanceof GetDataMessage);
@@ -319,8 +316,7 @@ public class PeerGroupTest extends TestWithPeerGroup {
         Block b3 = FakeTxBuilder.makeSolvedTestBlock(b2);
 
         // Peer 1 and 2 receives an inv advertising a newly solved block.
-        InventoryMessage inv = new InventoryMessage();
-        inv.addBlock(b3);
+        InventoryMessage inv = InventoryMessage.ofBlocks(b3);
         // Only peer 1 tries to download it.
         inbound(p1, inv);
         pingAndWait(p1);
@@ -358,11 +354,8 @@ public class PeerGroupTest extends TestWithPeerGroup {
         GetBlocksMessage getblocks = (GetBlocksMessage) outbound(p1);
         assertEquals(Sha256Hash.ZERO_HASH, getblocks.getStopHash());
         // We give back an inv with some blocks in it.
-        InventoryMessage inv = new InventoryMessage();
-        inv.addBlock(b1);
-        inv.addBlock(b2);
-        inv.addBlock(b3);
-        
+        InventoryMessage inv = InventoryMessage.ofBlocks(b1, b2, b3);
+
         inbound(p1, inv);
         assertTrue(outbound(p1) instanceof GetDataMessage);
         // We hand back the first block.
@@ -388,11 +381,10 @@ public class PeerGroupTest extends TestWithPeerGroup {
         InboundMessageQueuer p3 = connectPeer(3);
 
         Transaction tx = FakeTxBuilder.createFakeTx(UNITTEST.network(), valueOf(20, 0), address);
-        InventoryMessage inv = new InventoryMessage();
-        inv.addTransaction(tx);
+        InventoryMessage inv = InventoryMessage.ofTransactions(tx);
 
         assertEquals(0, tx.getConfidence().numBroadcastPeers());
-        assertFalse(tx.getConfidence().lastBroadcastTime().isPresent());
+        assertFalse(tx.getConfidence().getLastBroadcastTime().isPresent());
 
         // Peer 2 advertises the tx but does not receive it yet.
         inbound(p2, inv);
@@ -416,7 +408,7 @@ public class PeerGroupTest extends TestWithPeerGroup {
         assertEquals(2, tx.getConfidence().numBroadcastPeers());
         assertTrue(tx.getConfidence().wasBroadcastBy(peerOf(p1).getAddress()));
         assertTrue(tx.getConfidence().wasBroadcastBy(peerOf(p2).getAddress()));
-        assertTrue(tx.getConfidence().lastBroadcastTime().isPresent());
+        assertTrue(tx.getConfidence().getLastBroadcastTime().isPresent());
 
         tx.getConfidence().addEventListener((confidence, reason) -> confEvent[0] = confidence);
         // A straggler reports in.
@@ -435,21 +427,21 @@ public class PeerGroupTest extends TestWithPeerGroup {
         final int WEEK = 86400 * 7;
         final Instant now = TimeUtils.currentTime().truncatedTo(ChronoUnit.SECONDS);
         peerGroup.start();
-        assertTrue(peerGroup.fastCatchupTime().isAfter(now.minusSeconds(WEEK).minusSeconds(10000)));
+        assertTrue(peerGroup.getFastCatchupTime().isAfter(now.minusSeconds(WEEK).minusSeconds(10000)));
         Wallet w2 = Wallet.createDeterministic(UNITTEST.network(), ScriptType.P2PKH);
         ECKey key1 = new ECKey();
         key1.setCreationTime(now.minus(1, ChronoUnit.DAYS));  // One day ago.
         w2.importKey(key1);
         peerGroup.addWallet(w2);
         peerGroup.waitForJobQueue();
-        assertEquals(peerGroup.fastCatchupTime(), now.minusSeconds(86400).minusSeconds(WEEK));
+        assertEquals(peerGroup.getFastCatchupTime(), now.minusSeconds(86400).minusSeconds(WEEK));
         // Adding a key to the wallet should update the fast catchup time, but asynchronously and in the background
         // due to the need to avoid complicated lock inversions.
         ECKey key2 = new ECKey();
         key2.setCreationTime(now.minusSeconds(100000));
         w2.importKey(key2);
         peerGroup.waitForJobQueue();
-        assertEquals(peerGroup.fastCatchupTime(),now.minusSeconds(WEEK).minusSeconds(100000));
+        assertEquals(peerGroup.getFastCatchupTime(),now.minusSeconds(WEEK).minusSeconds(100000));
     }
 
     @Test
@@ -528,6 +520,7 @@ public class PeerGroupTest extends TestWithPeerGroup {
     @Test
     public void peerTimeoutTest() throws Exception {
         final Duration timeout = Duration.ofMillis(100);
+        final Duration errorMargin = Duration.ofMillis(1);
         peerGroup.start();
         peerGroup.setConnectTimeout(timeout);
 
@@ -547,18 +540,19 @@ public class PeerGroupTest extends TestWithPeerGroup {
         // check things after disconnect
         assertFalse(peerConnectedFuture.isDone()); // should never have connected
         watch.stop();
-        assertTrue(watch.toString(), watch.elapsed().compareTo(timeout) >= 0); // should not disconnect before timeout
+        assertTrue("Disconnect in " + watch + " for " + timeout.toMillis() + " ms timeout",
+                watch.elapsed().compareTo(timeout.minus(errorMargin)) >= 0); // should not disconnect before timeout
         assertTrue(peerDisconnectedFuture.isDone()); // but should disconnect eventually
     }
 
     @Test
     @Ignore("disabled for now as this test is too flaky")
     public void peerPriority() throws Exception {
-        final List<InetSocketAddress> addresses = Lists.newArrayList(
+        final List<InetSocketAddress> addresses = new ArrayList<>(List.of(
                 new InetSocketAddress("localhost", 2000),
                 new InetSocketAddress("localhost", 2001),
                 new InetSocketAddress("localhost", 2002)
-        );
+        ));
         peerGroup.addConnectedEventListener(connectedListener);
         peerGroup.addDisconnectedEventListener(disconnectedListener);
         peerGroup.addPreMessageReceivedEventListener(preMessageReceivedListener);
@@ -587,7 +581,7 @@ public class PeerGroupTest extends TestWithPeerGroup {
         connectedPeers.take();
         connectedPeers.take();
         addresses.clear();
-        addresses.addAll(Lists.newArrayList(new InetSocketAddress("localhost", 2003)));
+        addresses.add(new InetSocketAddress("localhost", 2003));
         stopPeerServer(2);
         assertEquals(2002, disconnectedPeers.take().getAddress().getPort()); // peer died
 

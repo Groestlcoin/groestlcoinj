@@ -16,7 +16,12 @@
 
 package org.bitcoinj.walletfx.utils;
 
-import javafx.animation.*;
+import javafx.animation.Animation;
+import javafx.animation.FadeTransition;
+import javafx.animation.KeyFrame;
+import javafx.animation.KeyValue;
+import javafx.animation.ScaleTransition;
+import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Node;
@@ -82,8 +87,10 @@ public class GuiUtils {
             Platform.runLater(r);
     }
 
+    /** @deprecated Use {@link #UI_ANIMATION_TIME} */
+    @Deprecated
     public static final int UI_ANIMATION_TIME_MSEC = 600;
-    public static final Duration UI_ANIMATION_TIME = Duration.millis(UI_ANIMATION_TIME_MSEC);
+    public static final Duration UI_ANIMATION_TIME = Duration.millis(600);
 
     public static Animation fadeIn(Node ui) {
         return fadeIn(ui, 0);
@@ -91,7 +98,7 @@ public class GuiUtils {
 
     public static Animation fadeIn(Node ui, int delayMillis) {
         ui.setCache(true);
-        FadeTransition ft = new FadeTransition(Duration.millis(UI_ANIMATION_TIME_MSEC), ui);
+        FadeTransition ft = new FadeTransition(UI_ANIMATION_TIME, ui);
         ft.setFromValue(0.0);
         ft.setToValue(1.0);
         ft.setOnFinished(ev -> ui.setCache(false));
@@ -101,7 +108,7 @@ public class GuiUtils {
     }
 
     public static Animation fadeOut(Node ui) {
-        FadeTransition ft = new FadeTransition(Duration.millis(UI_ANIMATION_TIME_MSEC), ui);
+        FadeTransition ft = new FadeTransition(UI_ANIMATION_TIME, ui);
         ft.setFromValue(ui.getOpacity());
         ft.setToValue(0.0);
         ft.play();
@@ -129,7 +136,7 @@ public class GuiUtils {
         node.setEffect(blur);
         Timeline timeline = new Timeline();
         KeyValue kv = new KeyValue(blur.radiusProperty(), 10.0);
-        KeyFrame kf = new KeyFrame(Duration.millis(UI_ANIMATION_TIME_MSEC), kv);
+        KeyFrame kf = new KeyFrame(UI_ANIMATION_TIME, kv);
         timeline.getKeyFrames().add(kf);
         timeline.play();
     }
@@ -138,7 +145,7 @@ public class GuiUtils {
         GaussianBlur blur = (GaussianBlur) node.getEffect();
         Timeline timeline = new Timeline();
         KeyValue kv = new KeyValue(blur.radiusProperty(), 0.0);
-        KeyFrame kf = new KeyFrame(Duration.millis(UI_ANIMATION_TIME_MSEC), kv);
+        KeyFrame kf = new KeyFrame(UI_ANIMATION_TIME, kv);
         timeline.getKeyFrames().add(kf);
         timeline.setOnFinished(actionEvent -> node.setEffect(null));
         timeline.play();
@@ -157,7 +164,7 @@ public class GuiUtils {
     }
 
     private static ScaleTransition scaleFromTo(Node node, double from, double to, int delayMillis) {
-        ScaleTransition scale = new ScaleTransition(Duration.millis(UI_ANIMATION_TIME_MSEC / 2), node);
+        ScaleTransition scale = new ScaleTransition(UI_ANIMATION_TIME.divide(2), node);
         scale.setFromX(from);
         scale.setFromY(from);
         scale.setToX(to);

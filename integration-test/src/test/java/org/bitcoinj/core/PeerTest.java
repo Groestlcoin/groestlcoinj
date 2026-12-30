@@ -16,12 +16,11 @@
 
 package org.bitcoinj.core;
 
-import com.google.common.collect.Lists;
-import com.google.common.util.concurrent.Uninterruptibles;
 import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.Coin;
 import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.Sha256Hash;
+import org.bitcoinj.base.internal.InternalUtils;
 import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.core.listeners.BlocksDownloadedEventListener;
 import org.bitcoinj.core.listeners.PreMessageReceivedEventListener;
@@ -46,8 +45,10 @@ import java.net.SocketException;
 import java.nio.channels.CancelledKeyException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -125,7 +126,7 @@ public class PeerTest extends TestWithNetworkConnections {
     @Test
     public void chainDownloadEnd2End() throws Exception {
         // A full end-to-end test of the chain download process, with a new block being solved in the middle.
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         Block b1 = createFakeBlock(blockStore, Block.BLOCK_HEIGHT_GENESIS).block;
         blockChain.add(b1);
         Block b2 = makeSolvedTestBlock(b1);
@@ -140,9 +141,7 @@ public class PeerTest extends TestWithNetworkConnections {
         assertEquals(blockStore.getChainHead().getHeader().getHash(), getblocks.getLocator().get(0));
         assertEquals(Sha256Hash.ZERO_HASH, getblocks.getStopHash());
         // Remote peer sends us an inv with some blocks.
-        InventoryMessage inv = new InventoryMessage();
-        inv.addBlock(b2);
-        inv.addBlock(b3);
+        InventoryMessage inv = InventoryMessage.ofBlocks(b2, b3);
         // We do a getdata on them.
         inbound(writeTarget, inv);
         GetDataMessage getdata = (GetDataMessage)outbound(writeTarget);
@@ -154,8 +153,7 @@ public class PeerTest extends TestWithNetworkConnections {
         inbound(writeTarget, b2);
         inbound(writeTarget, b3);
 
-        inv = new InventoryMessage();
-        inv.addBlock(b5);
+        inv = InventoryMessage.ofBlocks(b5);
         // We request the head block.
         inbound(writeTarget, inv);
         getdata = (GetDataMessage)outbound(writeTarget);
@@ -173,8 +171,7 @@ public class PeerTest extends TestWithNetworkConnections {
         // because we walk backwards down the orphan chain and then discover we already asked for those blocks, so
         // nothing is done.
         Block b6 = makeSolvedTestBlock(b5);
-        inv = new InventoryMessage();
-        inv.addBlock(b6);
+        inv = InventoryMessage.ofBlocks(b6);
         inbound(writeTarget, inv);
         getdata = (GetDataMessage)outbound(writeTarget);
         assertEquals(1, getdata.getItems().size());
@@ -182,9 +179,7 @@ public class PeerTest extends TestWithNetworkConnections {
         inbound(writeTarget, b6);
         assertNull(outbound(writeTarget));  // Nothing is sent at this point.
         // We're still waiting for the response to the getblocks (b3,b5) sent above.
-        inv = new InventoryMessage();
-        inv.addBlock(b4);
-        inv.addBlock(b5);
+        inv = InventoryMessage.ofBlocks(b4, b5);
         inbound(writeTarget, inv);
         getdata = (GetDataMessage)outbound(writeTarget);
         assertEquals(1, getdata.getItems().size());
@@ -208,16 +203,14 @@ public class PeerTest extends TestWithNetworkConnections {
         Block b2 = makeSolvedTestBlock(b1);
         Block b3 = makeSolvedTestBlock(b2);
         inbound(writeTarget, b3);
-        InventoryMessage inv = new InventoryMessage();
-        InventoryItem item = new InventoryItem(InventoryItem.Type.BLOCK, b3.getHash());
-        inv.addItem(item);
+        InventoryMessage inv = InventoryMessage.ofBlocks(b3);
         inbound(writeTarget, inv);
 
         GetBlocksMessage getblocks = (GetBlocksMessage)outbound(writeTarget);
-        BlockLocator expectedLocator = new BlockLocator();
-        expectedLocator = expectedLocator.add(b1.getHash());
-        expectedLocator = expectedLocator.add(TESTNET.getGenesisBlock().getHash());
-        
+        BlockLocator expectedLocator = BlockLocator.ofBlocks(
+                b1,
+                TESTNET.getGenesisBlock());
+
         assertEquals(getblocks.getLocator(), expectedLocator);
         assertEquals(getblocks.getStopHash(), b3.getHash());
         assertNull(outbound(writeTarget));
@@ -237,9 +230,7 @@ public class PeerTest extends TestWithNetworkConnections {
         Block b2 = makeSolvedTestBlock(b1);
 
         // Receive an inv.
-        InventoryMessage inv = new InventoryMessage();
-        InventoryItem item = new InventoryItem(InventoryItem.Type.BLOCK, b2.getHash());
-        inv.addItem(item);
+        InventoryMessage inv = InventoryMessage.ofBlocks(b2);
         inbound(writeTarget, inv);
 
         // Peer does nothing with it.
@@ -254,9 +245,7 @@ public class PeerTest extends TestWithNetworkConnections {
         // Make a transaction and tell the peer we have it.
         Coin value = COIN;
         Transaction tx = createFakeTx(TESTNET.network(), value, address);
-        InventoryMessage inv = new InventoryMessage();
-        InventoryItem item = new InventoryItem(InventoryItem.Type.TRANSACTION, tx.getTxId());
-        inv.addItem(item);
+        InventoryMessage inv = InventoryMessage.ofTransactions(tx);
         inbound(writeTarget, inv);
         // Peer hasn't seen it before, so will ask for it.
         GetDataMessage getdata = (GetDataMessage) outbound(writeTarget);
@@ -287,9 +276,7 @@ public class PeerTest extends TestWithNetworkConnections {
         // Make a tx and advertise it to one of the peers.
         Coin value = COIN;
         Transaction tx = createFakeTx(TESTNET.network(), value, this.address);
-        InventoryMessage inv = new InventoryMessage();
-        InventoryItem item = new InventoryItem(InventoryItem.Type.TRANSACTION, tx.getTxId());
-        inv.addItem(item);
+        InventoryMessage inv = InventoryMessage.ofTransactions(tx);
 
         inbound(writeTarget, inv);
 
@@ -308,14 +295,12 @@ public class PeerTest extends TestWithNetworkConnections {
     // Check that inventory message containing blocks we want is processed correctly.
     @Test
     public void newBlock() throws Exception {
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         Block b1 = createFakeBlock(blockStore, Block.BLOCK_HEIGHT_GENESIS).block;
         blockChain.add(b1);
         final Block b2 = makeSolvedTestBlock(b1);
         // Receive notification of a new block.
-        final InventoryMessage inv = new InventoryMessage();
-        InventoryItem item = new InventoryItem(InventoryItem.Type.BLOCK, b2.getHash());
-        inv.addItem(item);
+        final InventoryMessage inv = InventoryMessage.ofBlocks(b2);
 
         final AtomicInteger newBlockMessagesReceived = new AtomicInteger(0);
 
@@ -370,7 +355,7 @@ public class PeerTest extends TestWithNetworkConnections {
     // Check that it starts downloading the block chain correctly on request.
     @Test
     public void startBlockChainDownload() throws Exception {
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         Block b1 = createFakeBlock(blockStore, Block.BLOCK_HEIGHT_GENESIS).block;
         blockChain.add(b1);
         Block b2 = makeSolvedTestBlock(b1);
@@ -384,10 +369,10 @@ public class PeerTest extends TestWithNetworkConnections {
         });
         peer.startBlockChainDownload();
 
-        BlockLocator expectedLocator = new BlockLocator();
-        expectedLocator = expectedLocator.add(b2.getHash());
-        expectedLocator = expectedLocator.add(b1.getHash());
-        expectedLocator = expectedLocator.add(TESTNET.getGenesisBlock().getHash());
+        BlockLocator expectedLocator = BlockLocator.ofBlocks(
+            b2,
+            b1,
+            TESTNET.getGenesisBlock());
 
         GetBlocksMessage message = (GetBlocksMessage) outbound(writeTarget);
         assertEquals(message.getLocator(), expectedLocator);
@@ -396,7 +381,7 @@ public class PeerTest extends TestWithNetworkConnections {
 
     @Test
     public void getBlock() throws Exception {
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         connect();
 
         Block b1 = createFakeBlock(blockStore, Block.BLOCK_HEIGHT_GENESIS).block;
@@ -419,7 +404,7 @@ public class PeerTest extends TestWithNetworkConnections {
 
     @Test
     public void getLargeBlock() throws Exception {
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         connect();
 
         Block b1 = createFakeBlock(blockStore, Block.BLOCK_HEIGHT_GENESIS).block;
@@ -445,7 +430,7 @@ public class PeerTest extends TestWithNetworkConnections {
 
     @Test
     public void fastCatchup() throws Exception {
-        Context.propagate(new Context(100, Transaction.DEFAULT_TX_FEE, false, true));
+        Context.propagate(new Context(100, Coin.ZERO, false, true));
         connect();
         TimeUtils.setMockClock();
         // Check that blocks before the fast catchup point are retrieved using getheaders, and after using getblocks.
@@ -471,26 +456,25 @@ public class PeerTest extends TestWithNetworkConnections {
         );
         peer.startBlockChainDownload();
         GetHeadersMessage getheaders = (GetHeadersMessage) outbound(writeTarget);
-        BlockLocator expectedLocator = new BlockLocator();
-        expectedLocator = expectedLocator.add(b1.getHash());
-        expectedLocator = expectedLocator.add(TESTNET.getGenesisBlock().getHash());
+        BlockLocator expectedLocator = BlockLocator.ofBlocks(
+                b1,
+                TESTNET.getGenesisBlock());
         assertEquals(getheaders.getLocator(), expectedLocator);
         assertEquals(getheaders.getStopHash(), Sha256Hash.ZERO_HASH);
         // Now send all the headers.
         HeadersMessage headers = new HeadersMessage(b2.cloneAsHeader(),
                 b3.cloneAsHeader(), b4.cloneAsHeader());
         // We expect to be asked for b3 and b4 again, but this time, with a body.
-        expectedLocator = new BlockLocator();
-        expectedLocator = expectedLocator.add(b2.getHash());
-        expectedLocator = expectedLocator.add(b1.getHash());
-        expectedLocator = expectedLocator.add(TESTNET.getGenesisBlock().getHash());
+        expectedLocator = BlockLocator.ofBlocks(
+                b2,
+                b1,
+                TESTNET.getGenesisBlock());
         inbound(writeTarget, headers);
         GetBlocksMessage getblocks = (GetBlocksMessage) outbound(writeTarget);
         assertEquals(expectedLocator, getblocks.getLocator());
         assertEquals(Sha256Hash.ZERO_HASH, getblocks.getStopHash());
         // We're supposed to get an inv here.
-        InventoryMessage inv = new InventoryMessage();
-        inv.addItem(new InventoryItem(InventoryItem.Type.BLOCK, b3.getHash()));
+        InventoryMessage inv = InventoryMessage.ofBlocks(b3);
         inbound(writeTarget, inv);
         GetDataMessage getdata = (GetDataMessage) outbound(writeTarget);
         assertEquals(b3.getHash(), getdata.getItems().get(0).hash);
@@ -583,8 +567,7 @@ public class PeerTest extends TestWithNetworkConnections {
         t4 = roundTripTransaction(t4);
 
         // Announce the first one. Wait for it to be downloaded.
-        InventoryMessage inv = new InventoryMessage();
-        inv.addTransaction(t1);
+        InventoryMessage inv = InventoryMessage.ofTransactions(t1);
         inbound(writeTarget, inv);
         GetDataMessage getdata = (GetDataMessage) outbound(writeTarget);
         Threading.waitForUserCode();
@@ -605,17 +588,17 @@ public class PeerTest extends TestWithNetworkConnections {
         // Deliver the requested transactions.
         inbound(writeTarget, t2);
         inbound(writeTarget, t3);
-        NotFoundMessage notFound = new NotFoundMessage();
-        notFound.addItem(new InventoryItem(InventoryItem.Type.TRANSACTION, t7hash));
-        notFound.addItem(new InventoryItem(InventoryItem.Type.TRANSACTION, t8hash));
+        List<InventoryItem> notFoundList = new ArrayList<>();
+        notFoundList.add(new InventoryItem(InventoryItem.Type.TRANSACTION, t7hash));
+        notFoundList.add(new InventoryItem(InventoryItem.Type.TRANSACTION, t8hash));
+        NotFoundMessage notFound = new NotFoundMessage(notFoundList);
         inbound(writeTarget, notFound);
         assertFalse(futures.isDone());
         // It will recursively ask for the dependencies of t2: t5 and t4, but not t3 because it already found t4.
         getdata = (GetDataMessage) outbound(writeTarget);
         assertEquals(getdata.getItems().get(0).hash, t2.getInput(0).getOutpoint().hash());
         // t5 isn't found and t4 is.
-        notFound = new NotFoundMessage();
-        notFound.addItem(new InventoryItem(InventoryItem.Type.TRANSACTION, t5hash));
+        notFound = new NotFoundMessage(Collections.singletonList(new InventoryItem(InventoryItem.Type.TRANSACTION, t5hash)));
         inbound(writeTarget, notFound);
         assertFalse(futures.isDone());
         // Request t4 ...
@@ -625,8 +608,7 @@ public class PeerTest extends TestWithNetworkConnections {
         // Continue to explore the t4 branch and ask for t6, which is in the chain.
         getdata = (GetDataMessage) outbound(writeTarget);
         assertEquals(t6hash, getdata.getItems().get(0).hash);
-        notFound = new NotFoundMessage();
-        notFound.addItem(new InventoryItem(InventoryItem.Type.TRANSACTION, t6hash));
+        notFound = new NotFoundMessage(Collections.singletonList(new InventoryItem(InventoryItem.Type.TRANSACTION, t6hash)));
         inbound(writeTarget, notFound);
         pingAndWait(writeTarget);
         // That's it, we explored the entire tree.
@@ -661,8 +643,7 @@ public class PeerTest extends TestWithNetworkConnections {
         t1 = roundTripTransaction(t1);
 
         // Announce the first one. Wait for it to be downloaded.
-        InventoryMessage inv = new InventoryMessage();
-        inv.addTransaction(t1);
+        InventoryMessage inv = InventoryMessage.ofTransactions(t1);
         inbound(writeTarget, inv);
         GetDataMessage getdata = (GetDataMessage) outbound(writeTarget);
         Threading.waitForUserCode();
@@ -751,15 +732,13 @@ public class PeerTest extends TestWithNetworkConnections {
         t2.setLockTime(999999);
         // Add a fake input to t3 that goes nowhere.
         Sha256Hash t3 = Sha256Hash.of("abc".getBytes(StandardCharsets.UTF_8));
-        t2.addInput(new TransactionInput(t2, new byte[]{}, new TransactionOutPoint(0, t3)));
-        t2.getInput(0).setSequenceNumber(0xDEADBEEF);
+        t2.addInput(new TransactionInput(t2, new byte[] {}, new TransactionOutPoint(0, t3), 0xDEADBEEF));
         t2.addOutput(COIN, new ECKey());
         Transaction t1 = new Transaction();
         t1.addInput(t2.getOutput(0));
         t1.addOutput(COIN, key);  // Make it relevant.
         // Announce t1.
-        InventoryMessage inv = new InventoryMessage();
-        inv.addTransaction(t1);
+        InventoryMessage inv = InventoryMessage.ofTransactions(t1);
         inbound(writeTarget, inv);
         // Send it.
         GetDataMessage getdata = (GetDataMessage) outbound(writeTarget);
@@ -775,8 +754,7 @@ public class PeerTest extends TestWithNetworkConnections {
         getdata = (GetDataMessage) outbound(writeTarget);
         assertEquals(t3, getdata.getItems().get(0).hash);
         // Can't find it: bottom of tree.
-        NotFoundMessage notFound = new NotFoundMessage();
-        notFound.addItem(new InventoryItem(InventoryItem.Type.TRANSACTION, t3));
+        NotFoundMessage notFound = new NotFoundMessage(Collections.singletonList(new InventoryItem(InventoryItem.Type.TRANSACTION, t3)));
         inbound(writeTarget, notFound);
         pingAndWait(writeTarget);
         Threading.waitForUserCode();
@@ -798,8 +776,8 @@ public class PeerTest extends TestWithNetworkConnections {
         connectWithVersion(500, Services.NODE_NETWORK);
         // We must wait uninterruptibly here because connect[WithVersion] generates a peer that interrupts the current
         // thread when it disconnects.
-        Uninterruptibles.getUninterruptibly(connectedFuture);
-        Uninterruptibles.getUninterruptibly(disconnectedFuture);
+        InternalUtils.getUninterruptibly(connectedFuture);
+        InternalUtils.getUninterruptibly(disconnectedFuture);
         try {
             peer.writeTarget.writeBytes(new byte[1]);
             fail();
@@ -831,7 +809,7 @@ public class PeerTest extends TestWithNetworkConnections {
         t2.addOutput(COIN, wallet.currentChangeAddress());
         inbound(writeTarget, t2);
         final InventoryItem inventoryItem = new InventoryItem(InventoryItem.Type.TRANSACTION, t2.getInput(0).getOutpoint().hash());
-        final NotFoundMessage nfm = new NotFoundMessage(Lists.newArrayList(inventoryItem));
+        final NotFoundMessage nfm = new NotFoundMessage(List.of(inventoryItem));
         inbound(writeTarget, nfm);
         pingAndWait(writeTarget);
         Threading.waitForUserCode();
@@ -850,13 +828,14 @@ public class PeerTest extends TestWithNetworkConnections {
         MessageSerializer serializer = TESTNET.getDefaultSerializer();
         // Now write some bogus truncated message.
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        serializer.serialize("inv", new InventoryMessage() {
+        List<InventoryItem> items = new ArrayList<>();
+        items.add(new InventoryItem(InventoryItem.Type.TRANSACTION, Sha256Hash.of(new byte[] { 1 })));
+        items.add(new InventoryItem(InventoryItem.Type.TRANSACTION, Sha256Hash.of(new byte[] { 2 })));
+        items.add(new InventoryItem(InventoryItem.Type.TRANSACTION, Sha256Hash.of(new byte[] { 3 })));
+        serializer.serialize("inv", new InventoryMessage(items) {
             @Override
             public void bitcoinSerializeToStream(OutputStream stream) throws IOException {
                 // Add some hashes.
-                addItem(new InventoryItem(InventoryItem.Type.TRANSACTION, Sha256Hash.of(new byte[] { 1 })));
-                addItem(new InventoryItem(InventoryItem.Type.TRANSACTION, Sha256Hash.of(new byte[] { 2 })));
-                addItem(new InventoryItem(InventoryItem.Type.TRANSACTION, Sha256Hash.of(new byte[] { 3 })));
 
                 // Write out a copy that's truncated in the middle.
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
@@ -873,6 +852,7 @@ public class PeerTest extends TestWithNetworkConnections {
         } catch (ExecutionException e) {
             assertTrue(e.getCause() instanceof ProtocolException);
         }
+        Threading.uncaughtExceptionHandler = null;
         peerDisconnected.get();
         try {
             peer.writeTarget.writeBytes(new byte[1]);

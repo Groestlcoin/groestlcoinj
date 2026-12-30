@@ -18,8 +18,19 @@ package org.bitcoinj.tools;
 
 import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.Network;
-import org.bitcoinj.core.*;
-import org.bitcoinj.store.*;
+import org.bitcoinj.core.AbstractBlockChain;
+import org.bitcoinj.core.Block;
+import org.bitcoinj.core.BlockChain;
+import org.bitcoinj.core.FullPrunedBlockChain;
+import org.bitcoinj.core.NetworkParameters;
+import org.bitcoinj.core.PrunedException;
+import org.bitcoinj.core.VerificationException;
+import org.bitcoinj.store.BlockStore;
+import org.bitcoinj.store.BlockStoreException;
+import org.bitcoinj.store.FullPrunedBlockStore;
+import org.bitcoinj.store.MemoryBlockStore;
+import org.bitcoinj.store.MemoryFullPrunedBlockStore;
+import org.bitcoinj.store.SPVBlockStore;
 import org.bitcoinj.utils.BlockFileLoader;
 
 import java.io.File;
@@ -29,16 +40,13 @@ import static org.bitcoinj.base.internal.Preconditions.checkArgument;
 /** Very thin wrapper around {@link BlockFileLoader} */
 public class BlockImporter {
     public static void main(String[] args) throws BlockStoreException, VerificationException, PrunedException {
-        System.out.println("USAGE: BlockImporter (prod|test) (Disk|MemFull|Mem|SPV) [blockStore]");
+        System.out.println("USAGE: BlockImporter (mainnet|testnet|signet|regtest) (MemFull|Mem|SPV) [blockStore]");
         System.out.println("       blockStore is required unless type is Mem or MemFull");
         System.out.println("       Does full verification if the store supports it");
         checkArgument(args.length == 2 || args.length == 3);
-        
-        Network network;
-        if (args[0].equals("test"))
-            network = BitcoinNetwork.TESTNET;
-        else
-            network = BitcoinNetwork.MAINNET;
+
+        Network network = BitcoinNetwork.fromString(args[0])
+                .orElseThrow(() -> new IllegalArgumentException("Unknown network: " + args[0]));
         NetworkParameters params = NetworkParameters.of(network);
 
         BlockStore store;
@@ -60,11 +68,9 @@ public class BlockImporter {
                 return;
         }
         
-        AbstractBlockChain chain = null;
-        if (store instanceof FullPrunedBlockStore)
-            chain = new FullPrunedBlockChain(params, (FullPrunedBlockStore) store);
-        else
-            chain = new BlockChain(network, store);
+        AbstractBlockChain chain = (store instanceof FullPrunedBlockStore) ?
+                new FullPrunedBlockChain(params, (FullPrunedBlockStore) store) :
+                new BlockChain(network, store);
         
         BlockFileLoader loader = new BlockFileLoader(network, BlockFileLoader.getReferenceClientBlockFileList());
         

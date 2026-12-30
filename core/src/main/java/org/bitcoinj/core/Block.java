@@ -25,6 +25,7 @@ import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.base.VarInt;
 import org.bitcoinj.base.internal.Buffers;
 import org.bitcoinj.base.internal.Stopwatch;
+import org.bitcoinj.base.internal.StreamUtils;
 import org.bitcoinj.base.internal.TimeUtils;
 import org.bitcoinj.base.internal.ByteUtils;
 import org.bitcoinj.base.internal.InternalUtils;
@@ -50,9 +51,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.EnumSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.stream.IntStream;
 
 import static org.bitcoinj.base.Coin.FIFTY_COINS;
 import static org.bitcoinj.base.Coin.ZERO;
@@ -134,7 +136,7 @@ public class Block extends BaseMessage {
     private long nonce;
 
     // If null, it means this object holds only the headers.
-    @VisibleForTesting
+    // For testing only
     @Nullable List<Transaction> transactions;
 
     /** Stores the hash of the block. If null, getHash() will recalculate it. */
@@ -168,30 +170,47 @@ public class Block extends BaseMessage {
     }
 
     /**
-     * Parse transactions from the block.
+     * Read transactions from a block message.
+     * @param payload Contains the block message being read
+     * @return An unmodifiable list of transactions
+     * @throws BufferUnderflowException if end-of-buffer reached before a complete, valid message could be read
+     * @throws ProtocolException if the message is not compliant with the protocol
      */
     private static List<Transaction> readTransactions(ByteBuffer payload) throws BufferUnderflowException,
             ProtocolException {
-        VarInt numTransactionsVarInt = VarInt.read(payload);
-        check(numTransactionsVarInt.fitsInt(), BufferUnderflowException::new);
-        int numTransactions = numTransactionsVarInt.intValue();
-        List<Transaction> transactions = new ArrayList<>(Math.min(numTransactions, Utils.MAX_INITIAL_ARRAY_LENGTH));
-        for (int i = 0; i < numTransactions; i++) {
-            Transaction tx = Transaction.read(payload);
-            // Label the transaction as coming from the P2P network, so code that cares where we first saw it knows.
-            tx.getConfidence().setSource(TransactionConfidence.Source.NETWORK);
-            transactions.add(tx);
-        }
-        return transactions;
+        VarInt numTransactions = VarInt.read(payload);
+        check(numTransactions.fitsInt(), BufferUnderflowException::new);
+        return IntStream.range(0, numTransactions.intValue())
+                .mapToObj(i -> Transaction.read(payload))
+                .collect(StreamUtils.toUnmodifiableList());
     }
 
-    /** Special case constructor, used for the genesis node, cloneAsHeader and unit tests. */
+    /** Special case constructor, used for unit tests. */
+    // For testing only
     Block(long setVersion) {
         // Set up a few basic things. We are not complete after this though.
-        version = setVersion;
-        difficultyTarget = 0x1d07fff8L;
-        time = TimeUtils.currentTime().truncatedTo(ChronoUnit.SECONDS); // convert to Bitcoin time
-        prevBlockHash = Sha256Hash.ZERO_HASH;
+        this(setVersion,
+                TimeUtils.currentTime().truncatedTo(ChronoUnit.SECONDS), // convert to Bitcoin time)
+                0x1d07fff8L,
+                0,
+                Collections.emptyList());
+    }
+
+    // For unit-test genesis blocks
+    // For testing only
+    Block(long setVersion, Instant time, long difficultyTarget, List<Transaction> transactions) {
+        this(setVersion, time, difficultyTarget, 0, transactions);
+        // Solve for nonce?
+    }
+
+    // For genesis blocks (and also unit tests)
+    Block(long setVersion, Instant time, long difficultyTarget, long nonce, List<Transaction> transactions) {
+        this.version = setVersion;
+        this.time = time;
+        this.difficultyTarget = difficultyTarget;
+        this.nonce = nonce;
+        this.prevBlockHash = Sha256Hash.ZERO_HASH;
+        this.transactions = new ArrayList<>(Objects.requireNonNull(transactions));
     }
 
     /**
@@ -202,20 +221,19 @@ public class Block extends BaseMessage {
      * @param time time when the block was mined.
      * @param difficultyTarget Number which this block hashes lower than.
      * @param nonce Arbitrary number to make the block hash lower than the target.
-     * @param transactions List of transactions including the coinbase.
+     * @param transactions List of transactions including the coinbase, or {@code null} for header-only blocks
      */
     public Block(long version, Sha256Hash prevBlockHash, Sha256Hash merkleRoot, Instant time,
-                 long difficultyTarget, long nonce, List<Transaction> transactions) {
-        super();
+                 long difficultyTarget, long nonce, @Nullable List<Transaction> transactions) {
         this.version = version;
         this.prevBlockHash = prevBlockHash;
         this.merkleRoot = merkleRoot;
         this.time = time;
         this.difficultyTarget = difficultyTarget;
         this.nonce = nonce;
-        if (transactions != null)
-            transactions = new LinkedList<>(transactions);
-        this.transactions = transactions;
+        this.transactions = transactions != null ?
+                new ArrayList<>(transactions) :
+                null;
     }
 
     /**
@@ -226,22 +244,28 @@ public class Block extends BaseMessage {
      * @param time UNIX time seconds when the block was mined.
      * @param difficultyTarget Number which this block hashes lower than.
      * @param nonce Arbitrary number to make the block hash lower than the target.
-     * @param transactions List of transactions including the coinbase.
+     * @param transactions List of transactions including the coinbase, or {@code null} for header-only blocks
      * @deprecated use {@link #Block(long, Sha256Hash, Sha256Hash, Instant, long, long, List)}
      */
     @Deprecated
     public Block(long version, Sha256Hash prevBlockHash, Sha256Hash merkleRoot, long time,
-                 long difficultyTarget, long nonce, List<Transaction> transactions) {
+                 long difficultyTarget, long nonce, @Nullable List<Transaction> transactions) {
         this(version, prevBlockHash, merkleRoot, Instant.ofEpochSecond(time), difficultyTarget, nonce,
                 transactions);
     }
 
-    public static Block createGenesis() {
-        Block genesisBlock = new Block(BLOCK_VERSION_GENESIS);
+    public static Block createGenesis(Instant time, long difficultyTarget) {
+        return new Block(BLOCK_VERSION_GENESIS, time, difficultyTarget, genesisTransactions());
+    }
+
+    public static Block createGenesis(Instant time, long difficultyTarget, long nonce) {
+        return new Block(BLOCK_VERSION_GENESIS, time, difficultyTarget, nonce, genesisTransactions());
+    }
+
+    private static List<Transaction> genesisTransactions() {
         Transaction tx = Transaction.coinbase(genesisTxInputScriptBytes);
         tx.addOutput(new TransactionOutput(tx, ZERO, genesisTxScriptPubKeyBytes));
-        genesisBlock.addTransaction(tx);
-        return genesisBlock;
+        return Collections.singletonList(tx);
     }
 
     // A script containing the difficulty bits and the following message:
@@ -250,18 +274,11 @@ public class Block extends BaseMessage {
     private static final byte[] genesisTxInputScriptBytes = ByteUtils.parseHex
                 ("04ffff001d0104325072657373757265206d75737420626520707574206f6e20566c6164696d697220507574696e206f766572204372696d6561");
 
-    private static final byte[] genesisTxScriptPubKeyBytes;
-    static {
-        ByteArrayOutputStream scriptPubKeyBytes = new ByteArrayOutputStream();
-        try {
-            Script.writeBytes(scriptPubKeyBytes, ByteUtils.parseHex
-                    ("04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"));
-        } catch (IOException e) {
-            throw new RuntimeException(e); // Cannot happen.
-        }
-        scriptPubKeyBytes.write(ScriptOpCodes.OP_CHECKSIG);
-        genesisTxScriptPubKeyBytes = scriptPubKeyBytes.toByteArray();
-    }
+    private static final byte[] genesisTxScriptPubKeyBytes = new ScriptBuilder()
+                .data(ByteUtils.parseHex("04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f"))
+                .op(ScriptOpCodes.OP_CHECKSIG)
+                .build()
+                .program();
 
     @Override
     public int messageSize() {
@@ -365,7 +382,7 @@ public class Block extends BaseMessage {
      * The number that is one greater than the largest representable SHA-256
      * hash.
      */
-    private static BigInteger LARGEST_HASH = BigInteger.ONE.shiftLeft(256);
+    private static final BigInteger LARGEST_HASH = BigInteger.ONE.shiftLeft(256);
 
     /**
      * Returns the work represented by this block.<p>
@@ -385,14 +402,8 @@ public class Block extends BaseMessage {
      * @return new, header-only {@code Block}
      */
     public Block cloneAsHeader() {
-        Block block = new Block(version);
-        block.difficultyTarget = difficultyTarget;
-        block.time = time;
-        block.nonce = nonce;
-        block.prevBlockHash = prevBlockHash;
-        block.merkleRoot = getMerkleRoot();
+        Block block = new Block(version, prevBlockHash, getMerkleRoot(), time, difficultyTarget, nonce, null);
         block.hash = getHash();
-        block.transactions = null;
         return block;
     }
 
@@ -531,7 +542,7 @@ public class Block extends BaseMessage {
         }
     }
 
-    @VisibleForTesting
+    // For testing only
     void checkWitnessRoot() throws VerificationException {
         Transaction coinbase = transactions.get(0);
         checkState(coinbase.isCoinBase());
@@ -676,7 +687,7 @@ public class Block extends BaseMessage {
     }
 
     /** Exists only for unit testing. */
-    @VisibleForTesting
+    // For testing only
     void setMerkleRoot(Sha256Hash value) {
         unCacheHeader();
         merkleRoot = value;
@@ -725,7 +736,7 @@ public class Block extends BaseMessage {
         return prevBlockHash;
     }
 
-    @VisibleForTesting
+    // For testing only
     void setPrevBlockHash(Sha256Hash prevBlockHash) {
         unCacheHeader();
         this.prevBlockHash = prevBlockHash;
@@ -758,8 +769,8 @@ public class Block extends BaseMessage {
         return Date.from(time());
     }
 
-    @VisibleForTesting
-    public void setTime(Instant time) {
+    // For testing only
+    void setTime(Instant time) {
         unCacheHeader();
         this.time = time.truncatedTo(ChronoUnit.SECONDS); // convert to Bitcoin time
         this.hash = null;
@@ -779,8 +790,8 @@ public class Block extends BaseMessage {
     }
 
     /** Sets the difficulty target in compact form. */
-    @VisibleForTesting
-    public void setDifficultyTarget(long compactForm) {
+    // For testing only
+    void setDifficultyTarget(long compactForm) {
         unCacheHeader();
         this.difficultyTarget = compactForm;
         this.hash = null;
@@ -795,8 +806,8 @@ public class Block extends BaseMessage {
     }
 
     /** Sets the nonce and clears any cached data. */
-    @VisibleForTesting
-    public void setNonce(long nonce) {
+    // For testing only
+    void setNonce(long nonce) {
         unCacheHeader();
         this.nonce = nonce;
         this.hash = null;
@@ -818,7 +829,7 @@ public class Block extends BaseMessage {
      * 
      * @param height block height, if known, or -1 otherwise.
      */
-    @VisibleForTesting
+    // For testing only
     void addCoinbaseTransaction(byte[] pubKeyTo, Coin value, final int height) {
         unCacheTransactions();
         transactions = new ArrayList<>();
@@ -874,7 +885,7 @@ public class Block extends BaseMessage {
      * @param height        block height if known, or -1 otherwise
      * @return created block
      */
-    @VisibleForTesting
+    // For testing only
     Block createNextBlock(@Nullable Address to, long version, @Nullable TransactionOutPoint prevOut, Instant time,
                           byte[] pubKey, Coin coinbaseValue, int height) {
         Block b = new Block(version);
@@ -984,7 +995,7 @@ public class Block extends BaseMessage {
      * @param height  block height if known, or -1 otherwise
      * @return created block
      */
-    @VisibleForTesting
+    // For testing only
     Block createNextBlockWithCoinbase(long version, byte[] pubKey, int height) {
         return createNextBlock(null, version, (TransactionOutPoint) null, TimeUtils.currentTime(), pubKey,
                 BitcoinNetworkParams.getBlockInflation(height), height);

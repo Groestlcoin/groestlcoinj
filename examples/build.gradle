@@ -1,12 +1,11 @@
 plugins {
     id 'java'
-    id 'eclipse'
 }
 
 dependencies {
     implementation project(':groestlcoinj-core')
-    implementation 'info.picocli:picocli:4.7.4'
-    implementation 'org.slf4j:slf4j-jdk14:2.0.7'
+    implementation 'info.picocli:picocli:4.7.7'
+    implementation 'org.slf4j:slf4j-jdk14:2.0.18'
 }
 
 sourceCompatibility = 11

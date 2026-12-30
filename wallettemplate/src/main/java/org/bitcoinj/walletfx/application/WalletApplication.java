@@ -17,6 +17,7 @@
 package org.bitcoinj.walletfx.application;
 
 import com.google.common.util.concurrent.Service;
+import jakarta.annotation.Nullable;
 import javafx.application.Platform;
 import javafx.scene.input.KeyCombination;
 import javafx.stage.Stage;
@@ -34,7 +35,6 @@ import org.bitcoinj.wallet.KeyChainGroupStructure;
 import org.bitcoinj.walletfx.utils.GuiUtils;
 import wallettemplate.WalletSetPasswordController;
 
-import javax.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
 
@@ -188,17 +188,11 @@ public abstract class WalletApplication implements AppDelegate {
     }
 
     protected String suffixFromNetwork(BitcoinNetwork network) {
-        switch(network) {
-            case MAINNET:
-                return "main";
-            case TESTNET:
-                return "test";
-            case SIGNET:
-                return "signet";
-            case REGTEST:
-                return "regtest";
-            default:
-                throw new IllegalArgumentException("Unsupported network");
-        }
+        return switch (network) {
+            case MAINNET -> "main";
+            case TESTNET -> "test";
+            case SIGNET -> "signet";
+            case REGTEST -> "regtest";
+        };
     }
 }

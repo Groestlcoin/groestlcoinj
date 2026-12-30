@@ -43,7 +43,8 @@ import org.bitcoinj.script.Script;
 import org.bitcoinj.script.ScriptException;
 import org.bitcoinj.utils.ExchangeRate;
 import org.bitcoinj.base.utils.Fiat;
-import org.bitcoinj.wallet.Protos.Wallet.EncryptionType;
+import org.bitcoinj.protobuf.wallet.Protos;
+import org.bitcoinj.protobuf.wallet.Protos.Wallet.EncryptionType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -374,8 +375,8 @@ public class WalletProtobufSerializer {
             if (confidence.getConfidenceType() == ConfidenceType.DEAD) {
                 // Copy in the overriding transaction, if available.
                 // (A dead coinbase transaction has no overriding transaction).
-                if (confidence.getOverridingTransaction() != null) {
-                    Sha256Hash overridingHash = confidence.getOverridingTransaction().getTxId();
+                if (confidence.getOverridingTxId() != null) {
+                    Sha256Hash overridingHash = confidence.getOverridingTxId();
                     confidenceBuilder.setOverridingTransaction(hashToByteString(overridingHash));
                 }
             }
@@ -398,7 +399,7 @@ public class WalletProtobufSerializer {
                     .build();
             confidenceBuilder.addBroadcastBy(proto);
         }
-        confidence.lastBroadcastTime().ifPresent(
+        confidence.getLastBroadcastTime().ifPresent(
                 lastBroadcastTime -> confidenceBuilder.setLastBroadcastedAt(lastBroadcastTime.toEpochMilli())
         );
         txBuilder.setConfidence(confidenceBuilder);
@@ -669,18 +670,18 @@ public class WalletProtobufSerializer {
                     byteStringToHash(inputProto.getTransactionOutPointHash())
             );
             Coin value = inputProto.hasValue() ? Coin.valueOf(inputProto.getValue()) : null;
-            TransactionInput input = new TransactionInput(tx, scriptBytes, outpoint, value);
-            if (inputProto.hasSequence())
-                input.setSequenceNumber(0xffffffffL & inputProto.getSequence());
+            long sequence = inputProto.hasSequence() ? 0xffffffffL & inputProto.getSequence() : TransactionInput.NO_SEQUENCE;
+            TransactionWitness witness = null;
             if (inputProto.hasWitness()) {
                 Protos.ScriptWitness witnessProto = inputProto.getWitness();
                 if (witnessProto.getDataCount() > 0) {
                     List<byte[]> pushes = new ArrayList<>(witnessProto.getDataCount());
                     for (int j = 0; j < witnessProto.getDataCount(); j++)
                         pushes.add(witnessProto.getData(j).toByteArray());
-                    input.setWitness(TransactionWitness.of(pushes));
+                    witness = TransactionWitness.of(pushes);
                 }
             }
+            TransactionInput input = new TransactionInput(tx, scriptBytes, outpoint, sequence, value, witness);
             tx.addInput(input);
         }
 
@@ -730,7 +731,7 @@ public class WalletProtobufSerializer {
         txMap.put(txProto.getHash(), tx);
     }
 
-    private WalletTransaction connectTransactionOutputs(final org.bitcoinj.wallet.Protos.Transaction txProto) throws UnreadableWalletException {
+    private WalletTransaction connectTransactionOutputs(final Protos.Transaction txProto) throws UnreadableWalletException {
         Transaction tx = txMap.get(txProto.getHash());
         final WalletTransaction.Pool pool;
         switch (txProto.getPool()) {
@@ -822,7 +823,7 @@ public class WalletProtobufSerializer {
                 log.warn("Have overridingTransaction that is not in wallet for tx {}", tx.getTxId());
                 return;
             }
-            confidence.setOverridingTransaction(overridingTransaction);
+            confidence.setOverridingTxId(overridingTransaction.getTxId());
         }
         for (Protos.PeerAddress proto : confidenceProto.getBroadcastByList()) {
             InetAddress ip;

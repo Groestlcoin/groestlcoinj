@@ -21,7 +21,7 @@ package org.bitcoinj.base;
  */
 public interface Network {
     /**
-     * The dot-seperated string id for this network. For example {@code "org.bitcoin.production"}
+     * The dot-seperated string id for this network. For example {@code "org.groestlcoin.production"}
      * @return String ID for network
      */
     String id();

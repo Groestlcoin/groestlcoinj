@@ -1,3 +1,5 @@
-# Contributing Guidelines
+= Contributing Guidelines
 
 We love https://github.com/Groestlcoin/groestlcoinj/pulls[pull requests] from everyone! https://github.com/Groestlcoin/groestlcoinj/issues[Bug reports] are also welcome.
+
+We recommend opening an https://github.com/Groestlcoin/groestlcoinj/issues[GitHub Issue] _before_ creating a pull request with a significant change. This will allow other developers to give you feedback on your idea and how it might best align with **groestlcoinj** and the development team's future plans for **groestlcoinj**.

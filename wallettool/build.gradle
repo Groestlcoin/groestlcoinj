@@ -3,9 +3,8 @@ import org.gradle.util.GradleVersion
 plugins {
     id 'java'
     id 'application'
-    id 'eclipse'
     id 'org.asciidoctor.jvm.convert' version '3.3.2' apply false
-    id 'org.graalvm.buildtools.native' version '0.9.11' apply false
+    id 'org.graalvm.buildtools.native' version '0.10.3' apply false
 }
 
 def annotationProcessorMinVersion = GradleVersion.version("4.6")
@@ -13,23 +12,24 @@ boolean hasAnnotationProcessor = (GradleVersion.current().compareTo(annotationPr
 def junit5MinVersion = GradleVersion.version("4.6")
 boolean hasJunit5 = (GradleVersion.current().compareTo(junit5MinVersion) >= 0)
 
-def toolchainsMinVersion = GradleVersion.version("6.8")     // Toolchains with selection by vendor
-boolean hasToolchains = (GradleVersion.current().compareTo(toolchainsMinVersion) >= 0)
+def graalVMMinVersion = GradleVersion.version("7.4")     // Toolchains with selection by vendor
+boolean hasGraalVM = (GradleVersion.current().compareTo(graalVMMinVersion) >= 0)
 
 dependencies {
     implementation project(':groestlcoinj-core')
-    implementation 'info.picocli:picocli:4.7.4'
-    implementation 'org.slf4j:slf4j-jdk14:2.0.7'
+    implementation 'info.picocli:picocli:4.7.7'
+    implementation 'com.google.code.findbugs:jsr305:3.0.2'
+    implementation 'org.slf4j:slf4j-jdk14:2.0.18'
     if (hasAnnotationProcessor) {
-        annotationProcessor 'info.picocli:picocli-codegen:4.7.4'
+        annotationProcessor 'info.picocli:picocli-codegen:4.7.7'
     } else {
-        compileOnly 'info.picocli:picocli-codegen:4.7.4'
+        compileOnly 'info.picocli:picocli-codegen:4.7.7'
     }
 
-    testImplementation "org.junit.jupiter:junit-jupiter-api:5.10.0"
-    testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:5.10.0"
+    testImplementation "org.junit.jupiter:junit-jupiter-api:5.11.4"
+    testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:5.11.4"
 
-    testImplementation 'org.slf4j:slf4j-jdk14:2.0.7'
+    testImplementation 'org.slf4j:slf4j-jdk14:2.0.18'
 }
 
 sourceCompatibility = 11
@@ -76,7 +76,7 @@ asciidoctor {
     }
 }
 
-if (hasToolchains) {
+if (hasGraalVM) {
 
     apply plugin: 'org.graalvm.buildtools.native'
 
@@ -86,10 +86,6 @@ if (hasToolchains) {
                 imageName = applicationName
                 configurationFileDirectories.from(file('src/main/graal'))
                 buildArgs.add('--allow-incomplete-classpath')
-                javaLauncher = javaToolchains.launcherFor {
-                    languageVersion = JavaLanguageVersion.of(17)
-                    vendor = JvmVendorSpec.matching("GraalVM Community")
-                }
             }
         }
     }

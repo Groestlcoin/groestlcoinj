@@ -17,10 +17,10 @@
 
 package org.bitcoinj.testing;
 
-import org.bitcoinj.base.ScriptType;
 import org.bitcoinj.base.Address;
-import org.bitcoinj.core.BlockChain;
 import org.bitcoinj.base.Coin;
+import org.bitcoinj.base.ScriptType;
+import org.bitcoinj.core.BlockChain;
 import org.bitcoinj.core.Context;
 import org.bitcoinj.core.Message;
 import org.bitcoinj.core.NetworkParameters;
@@ -79,7 +79,7 @@ public class TestWithNetworkConnections {
     protected Address address;
     protected SocketAddress socketAddress;
 
-    private NioServer[] peerServers = new NioServer[PEER_SERVERS];
+    private final NioServer[] peerServers = new NioServer[PEER_SERVERS];
     private final ClientConnectionManager channels;
     protected final BlockingQueue<InboundMessageQueuer> newPeerWriteTargetQueue = new LinkedBlockingQueue<>();
 
@@ -164,8 +164,11 @@ public class TestWithNetworkConnections {
     }
 
     protected void stopPeerServer(int i) {
-        peerServers[i].stopAsync();
-        peerServers[i].awaitTerminated();
+        NioServer server = peerServers[i];
+        if (server != null) {
+            server.stopAsync();
+            server.awaitTerminated();
+        }
     }
 
     protected InboundMessageQueuer connect(Peer peer, VersionMessage versionMessage) throws Exception {

@@ -1,5 +1,5 @@
 /*
- * Copyright 2012 Matt Corallo.
+ * Copyright by the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,6 +23,7 @@ import org.bitcoinj.core.MessageSerializer;
 import org.bitcoinj.core.NetworkParameters;
 import org.bitcoinj.core.ProtocolException;
 
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -33,6 +34,10 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 
 import static org.bitcoinj.base.internal.Preconditions.checkArgument;
 
@@ -41,7 +46,7 @@ import static org.bitcoinj.base.internal.Preconditions.checkArgument;
  * blocks together. Importing block data with this tool can be a lot faster than syncing over the network, if you
  * have the files available.</p>
  * 
- * <p>In order to comply with {@link Iterator}, this class swallows a lot of {@link IOException}s, which may result in a few
+ * <p>In order to comply with {@link Iterable}, {@link BlockFileIterator} swallows a lot of {@link IOException}s, which may result in a few
  * blocks being missed followed by a huge set of orphan blocks.</p>
  * 
  * <p>To blindly import all files which can be found in Bitcoin Core (version 0.8 or higher) datadir automatically,
@@ -53,7 +58,9 @@ import static org.bitcoinj.base.internal.Preconditions.checkArgument;
  * }
  * }</p>
  */
-public class BlockFileLoader implements Iterable<Block>, Iterator<Block> {
+public class BlockFileLoader implements Iterable<Block> {
+    private static final int BLOCKFILE_BUFFER_SIZE = 16 * 1024 * 1024;
+
     /**
      * Gets the list of files which contain blocks from Bitcoin Core.
      */
@@ -81,10 +88,7 @@ public class BlockFileLoader implements Iterable<Block>, Iterator<Block> {
         return defaultBlocksDir;
     }
 
-    private final Iterator<File> fileIt;
-    private File file = null;
-    private FileInputStream currentFileStream = null;
-    private Block nextBlock = null;
+    private final List<File> files;
     private final long packetMagic;
     private final MessageSerializer serializer;
 
@@ -93,7 +97,7 @@ public class BlockFileLoader implements Iterable<Block>, Iterator<Block> {
     }
 
     public BlockFileLoader(Network network, List<File> files) {
-        fileIt = files.iterator();
+        this.files = files;
         NetworkParameters params = NetworkParameters.of(network);
         packetMagic = params.getPacketMagic();
         serializer = params.getDefaultSerializer();
@@ -106,57 +110,47 @@ public class BlockFileLoader implements Iterable<Block>, Iterator<Block> {
 
     @Deprecated
     public BlockFileLoader(NetworkParameters params, List<File> files) {
-        fileIt = files.iterator();
+        this.files = files;
         packetMagic = params.getPacketMagic();
         serializer = params.getDefaultSerializer();
     }
 
-    @Override
-    public boolean hasNext() {
-        if (nextBlock == null)
-            loadNextBlock();
-        return nextBlock != null;
-    }
 
-    @Override
-    public Block next() throws NoSuchElementException {
-        if (!hasNext())
-            throw new NoSuchElementException();
-        Block next = nextBlock;
-        nextBlock = null;
-        return next;
-    }
-    
-    private void loadNextBlock() {
-        while (true) {
+    /**
+     * Iterates all the blocks in a single block file.
+     */
+    public class BlockFileIterator implements Iterator<ByteBuffer> {
+        private final File file;
+        private final BufferedInputStream currentFileStream;
+        private ByteBuffer nextBlock = null;
+
+        public BlockFileIterator(File blockFile) throws FileNotFoundException {
+            this.file = blockFile;
+            currentFileStream = new BufferedInputStream(new FileInputStream(blockFile), BLOCKFILE_BUFFER_SIZE);
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (nextBlock == null)
+                loadNextBlock();
+            return nextBlock != null;
+        }
+
+        @Override
+        public ByteBuffer next() throws NoSuchElementException {
+            if (!hasNext())
+                throw new NoSuchElementException();
+            ByteBuffer next = nextBlock;
+            nextBlock = null;
+            return next;
+        }
+
+        private void loadNextBlock() {
             try {
-                if (!fileIt.hasNext() && (currentFileStream == null || currentFileStream.available() < 1))
-                    break;
-            } catch (IOException e) {
-                currentFileStream = null;
-                if (!fileIt.hasNext())
-                    break;
-            }
-            while (true) {
-                try {
-                    if (currentFileStream != null && currentFileStream.available() > 0)
-                        break;
-                } catch (IOException e1) {
-                    currentFileStream = null;
-                }
-                if (!fileIt.hasNext()) {
+                if (currentFileStream.available() < 1) {
                     nextBlock = null;
-                    currentFileStream = null;
                     return;
                 }
-                file = fileIt.next();
-                try {
-                    currentFileStream = new FileInputStream(file);
-                } catch (FileNotFoundException e) {
-                    currentFileStream = null;
-                }
-            }
-            try {
                 int nextChar = currentFileStream.read();
                 while (nextChar != -1) {
                     if (nextChar != ((packetMagic >>> 24) & 0xff)) {
@@ -173,34 +167,63 @@ public class BlockFileLoader implements Iterable<Block>, Iterator<Block> {
                     if (nextChar == (packetMagic & 0xff))
                         break;
                 }
-                byte[] bytes = new byte[4];
-                currentFileStream.read(bytes, 0, 4);
-                long size = ByteUtils.readUint32(bytes, 0);
-                bytes = new byte[(int) size];
-                currentFileStream.read(bytes, 0, (int) size);
+                byte[] sizeBytes = new byte[4];
+                int sizeBytesRead = currentFileStream.read(sizeBytes, 0, 4);
+                if (sizeBytesRead != 4) {
+                    nextBlock = null;
+                    return;
+                }
+                long size = ByteUtils.readUint32(sizeBytes, 0);
+                byte[] dataBytes = new byte[(int) size];
+                int dataBytesRead = currentFileStream.read(dataBytes, 0, (int) size);
+                if (dataBytesRead != size) {
+                    nextBlock = null;
+                    return;
+                }
                 try {
-                    nextBlock = serializer.makeBlock(ByteBuffer.wrap(bytes));
+                    nextBlock = ByteBuffer.wrap(dataBytes);
                 } catch (ProtocolException e) {
                     nextBlock = null;
-                    continue;
                 } catch (Exception e) {
                     throw new RuntimeException("unexpected problem with block in " + file, e);
                 }
-                break;
             } catch (IOException e) {
-                currentFileStream = null;
-                continue;
+                nextBlock = null;
             }
+        }
+
+        @Override
+        public void remove() throws UnsupportedOperationException {
+            throw new UnsupportedOperationException();
         }
     }
 
     @Override
-    public void remove() throws UnsupportedOperationException {
-        throw new UnsupportedOperationException();
+    public Iterator<Block> iterator() {
+        return stream().iterator();
     }
 
-    @Override
-    public Iterator<Block> iterator() {
-        return this;
+    public Stream<Block> stream() {
+        return streamBuffers()
+                .map(serializer::makeBlock);
+    }
+
+    public Stream<ByteBuffer> streamBuffers() {
+        return files.stream()
+                .flatMap(this::fileBlockStream);
+    }
+
+    protected Stream<ByteBuffer> fileBlockStream(File file) {
+        return StreamSupport.stream(fileBlockSpliterator(file), false);
+    }
+
+    protected Spliterator<ByteBuffer> fileBlockSpliterator(File file) {
+        try {
+            Iterator<ByteBuffer> iterator = new BlockFileIterator(file);
+            int characteristics = Spliterator.DISTINCT | Spliterator.ORDERED;
+            return Spliterators.spliteratorUnknownSize(iterator, characteristics);
+        } catch (FileNotFoundException e) {
+            throw new RuntimeException(e);
+        }
     }
 }

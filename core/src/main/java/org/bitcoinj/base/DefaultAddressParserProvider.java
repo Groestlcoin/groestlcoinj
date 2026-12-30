@@ -76,10 +76,11 @@ class DefaultAddressParserProvider implements AddressParser.AddressParserProvide
     }
 
     /**
-     * Dynamically create a new AddressParser using a snapshot of currently configured networks
-     * from Networks.get().
+     * Dynamically create a new {@link AddressParser} using a snapshot of currently configured networks
+     * from {@code Networks.get()}. This is only used by deprecated methods in {@link AddressParser}.
      * @return A backward-compatible parser
      */
+    @Deprecated
     static DefaultAddressParserProvider fromNetworks() {
         List<Network> nets = Networks.get().stream()
                 .map(NetworkParameters::network)
@@ -129,12 +130,13 @@ class DefaultAddressParserProvider implements AddressParser.AddressParserProvide
      */
     private SegwitAddress parseBech32AnyNetwork(String bech32)
             throws AddressFormatException {
-        String hrp = Bech32.decode(bech32).hrp;
-        return segwitNetworks.stream()
+        Bech32.Bech32Data bechData = Bech32.decode(bech32);
+        String hrp = bechData.hrp;
+        Network network = segwitNetworks.stream()
                 .filter(n -> hrp.equals(n.segwitAddressHrp()))
                 .findFirst()
-                .map(n -> SegwitAddress.fromBech32(bech32, n))
                 .orElseThrow(() -> new AddressFormatException.InvalidPrefix("No network found for " + bech32));
+        return SegwitAddress.fromBechData(network, bechData);
     }
 
     /**
@@ -142,7 +144,7 @@ class DefaultAddressParserProvider implements AddressParser.AddressParserProvide
      *
      * @param base58 base58-encoded textual form of the address
      * @throws AddressFormatException if the given base58 doesn't parse or the checksum is invalid
-     * @throws AddressFormatException.WrongNetwork if the given address is valid but for a different chain (eg testnet vs mainnet)
+     * @throws AddressFormatException.WrongNetwork if the given address is valid but for a different chain (e.g. testnet vs mainnet)
      */
     private LegacyAddress parseBase58AnyNetwork(String base58)
             throws AddressFormatException, AddressFormatException.WrongNetwork {

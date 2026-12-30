@@ -58,11 +58,11 @@ public class TransactionOutput {
     @Nullable protected Transaction parent;
 
     // The output's value is kept as a native type in order to save class instances.
-    private long value;
+    private final long value;
 
     // A transaction output has a script used for authenticating that the redeemer is allowed to spend
     // this output.
-    private byte[] scriptBytes;
+    private final byte[] scriptBytes;
 
     // The script bytes are parsed and turned into a Script on demand.
     private Script scriptPubKey;
@@ -120,6 +120,12 @@ public class TransactionOutput {
         availableForSpending = true;
     }
 
+    /** @deprecated use {@link TransactionOutput#TransactionOutput(Transaction, Coin, byte[])} */
+    @Deprecated
+    public TransactionOutput(NetworkParameters params, @Nullable Transaction parent, Coin value, byte[] scriptBytes) {
+        this(parent, value, scriptBytes);
+    }
+
     public Script getScriptPubKey() throws ScriptException {
         if (scriptPubKey == null) {
             scriptPubKey = Script.parse(scriptBytes);
@@ -146,7 +152,7 @@ public class TransactionOutput {
      * @return byte array containing the transaction output
      */
     public byte[] serialize() {
-        return write(ByteBuffer.allocate(getMessageSize())).array();
+        return write(ByteBuffer.allocate(messageSize())).array();
     }
 
     /** @deprecated use {@link #serialize()} */
@@ -161,10 +167,18 @@ public class TransactionOutput {
      *
      * @return size of the serialized message in bytes
      */
-    public int getMessageSize() {
+    public int messageSize() {
         int size = Coin.BYTES; // value
         size += VarInt.sizeOf(scriptBytes.length) + scriptBytes.length;
         return size;
+    }
+
+    /**
+     * @deprecated Use {@link #messageSize()}
+     */
+    @Deprecated
+    public int getMessageSize() {
+        return messageSize();
     }
 
     /**
@@ -176,14 +190,14 @@ public class TransactionOutput {
     }
 
     /**
-     * Sets the value of this output.
+     * Returns a clone of this output, with given value. The typical use case is fee calculation.
+     *
+     * @param value value for the clone
+     * @return clone of output, with given value
      */
-    public void setValue(Coin value) {
+    public TransactionOutput withValue(Coin value) {
         Objects.requireNonNull(value);
-        // Negative values obviously make no sense, except for -1 which is used as a sentinel value when calculating
-        // SIGHASH_SINGLE signatures, so unfortunately we have to allow that here.
-        checkArgument(value.signum() >= 0 || value.equals(Coin.NEGATIVE_SATOSHI), () -> "value out of range: " + value);
-        this.value = value.value;
+        return new TransactionOutput(this.parent, value, this.scriptBytes);
     }
 
     /**
@@ -200,13 +214,13 @@ public class TransactionOutput {
     }
 
     /**
-     * Will this transaction be relayable and mined by default miners?
+     * Will this transaction be considered dust and not be relayable and mined by default miners?
+     * @return true if this output is dust
      */
     public boolean isDust() {
         // Transactions that are OP_RETURN can't be dust regardless of their value.
-        if (ScriptPattern.isOpReturn(getScriptPubKey()))
-            return false;
-        return getValue().isLessThan(getMinNonDustValue());
+        // If output is not OP_RETURN and value is below getMinNonDustValue() it is dust.
+        return !ScriptPattern.isOpReturn(getScriptPubKey()) && getValue().isLessThan(getMinNonDustValue());
     }
 
     /**
@@ -233,7 +247,7 @@ public class TransactionOutput {
         // so dust is a spendable txout less than
         // 98*dustRelayFee/1000 (in satoshis).
         // 294 satoshis at the default rate of 3000 sat/kB.
-        long size = this.serialize().length;
+        long size = this.messageSize();
         final Script script = getScriptPubKey();
         if (ScriptPattern.isP2PKH(script) || ScriptPattern.isP2PK(script) || ScriptPattern.isP2SH(script) || ScriptPattern.isSentToMultisig(script))
             size += 32 + 4 + 1 + 107 + 4; // 148
@@ -295,7 +309,7 @@ public class TransactionOutput {
      * @return the scriptBytes
     */
     public byte[] getScriptBytes() {
-        return scriptBytes;
+        return Arrays.copyOf(scriptBytes, scriptBytes.length);
     }
 
     /**

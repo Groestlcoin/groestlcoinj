@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.bitcoinj.base.Coin.COIN;
@@ -38,13 +39,13 @@ import static org.bitcoinj.base.Coin.COIN;
  * method for input of network values.
  */
 public enum BitcoinNetwork implements Network {
-    /** The main Bitcoin network, known as {@code "mainnet"}, with {@code id} string {@code "org.bitcoin.production"}  */
+    /** The main Bitcoin network, known as {@code "mainnet"}, with {@code id} string {@code "org.groestlcoin.production"}  */
     MAINNET("org.groestlcoin.production", "main", "prod"),
-    /** The Bitcoin test network, known as {@code "testnet"}, with {@code id} string {@code "org.bitcoin.test"}  */
+    /** The Bitcoin test network, known as {@code "testnet"}, with {@code id} string {@code "org.groestlcoin.test"}  */
     TESTNET("org.groestlcoin.test", "test"),
-    /** The Bitcoin signature-based test network, known as {@code "signet"}, with {@code id} string {@code "org.bitcoin.signet"}  */
+    /** The Bitcoin signature-based test network, known as {@code "signet"}, with {@code id} string {@code "org.groestlcoin.signet"}  */
     SIGNET("org.groestlcoin.signet", "sig"),
-    /** A local Bitcoin regression test network, known as {@code "regtest"}, with {@code id} string {@code "org.bitcoin.regtest"}  */
+    /** A local Bitcoin regression test network, known as {@code "regtest"}, with {@code id} string {@code "org.groestlcoin.regtest"}  */
     REGTEST("org.groestlcoin.regtest");
 
     /**
@@ -109,13 +110,13 @@ public enum BitcoinNetwork implements Network {
      * Return the network ID string as defined by (these were previously defined in {@code NetworkParameters})
      * <dl>
      *     <dt>{@link #MAINNET}</dt>
-     *     <dd>{@code org.bitcoin.production}</dd>
+     *     <dd>{@code org.groestlcoin.production}</dd>
      *     <dt>{@link #TESTNET}</dt>
-     *     <dd>{@code org.bitcoin.test}</dd>
+     *     <dd>{@code org.groestlcoin.test}</dd>
      *     <dt>{@link #SIGNET}</dt>
-     *     <dd>{@code org.bitcoin.signet}</dd>
+     *     <dd>{@code org.groestlcoin.signet}</dd>
      *     <dt>{@link #REGTEST}</dt>
-     *     <dd>{@code org.bitcoin.regtest}</dd>
+     *     <dd>{@code org.groestlcoin.regtest}</dd>
      * </dl>
      *
      * @return The network ID string
@@ -182,6 +183,57 @@ public enum BitcoinNetwork implements Network {
     }
 
     /**
+     * Check if an address is valid on this network.
+     * This is meant to be used as a precondition for a method or function that expects a valid address. If
+     * you are validating addresses provided externally, you probably want to use
+     * {@link #isValidAddress(Address)} to handle errors more gracefully. This method uses {@link #isValidAddress(Address)}
+     * internally which properly accounts for address normalization.
+     * @param address Address to validate
+     * @return The unmodified address if valid on this network
+     * @throws IllegalArgumentException if address not valid on this network
+     */
+    public Address checkAddress(Address address) throws IllegalArgumentException {
+        if (!isValidAddress(address)) {
+            throw new IllegalArgumentException(String.format("Address %s not valid on network %s", address, this));
+        }
+        return address;
+    }
+
+    /**
+     * Is address valid for this network. Because we normalize the {@code network()} value in the {@link Address}
+     * type (see the JavaDoc for {@link Address#network()}) this method should be used in preference to simply
+     * verifying that {@code address.network()} returns the desired network type.
+     * @param address Address to validate
+     * @return {@code true} if valid on this network, {@code false} otherwise
+     */
+    public boolean isValidAddress(Address address) {
+        boolean valid;
+        switch (this) {
+            case MAINNET:
+                valid = address.network() == MAINNET;
+                break;
+            case TESTNET:
+            case SIGNET:
+                // SIGNET uses the same addresses as TESTNET
+                valid = address.network() == TESTNET;
+                break;
+            case REGTEST:
+                if (address instanceof LegacyAddress) {
+                    // For Legacy addresses, REGTEST uses TESTNET addresses
+                    valid = ((LegacyAddress) address).network == TESTNET;
+                } else {
+                    // On segwit, REGTEST has its own address type
+                    valid = address.network() == REGTEST;
+                }
+                break;
+            default:
+                valid = false;
+                break;
+        }
+        return valid;
+    }
+
+    /**
      * Find the {@code BitcoinNetwork} from a name string, e.g. "mainnet", "testnet" or "signet".
      * A number of common alternate names are allowed too, e.g. "main" or "prod".
      * @param nameString A name string
@@ -197,17 +249,33 @@ public enum BitcoinNetwork implements Network {
      * @return An {@code Optional} containing the matching enum or empty
      */
     public static Optional<BitcoinNetwork> fromIdString(String idString) {
-        return Arrays.stream(values())
+        return stream()
                 .filter(n -> n.id.equals(idString))
                 .findFirst();
     }
 
+    /**
+     * @return list of the names of all instances of this enum
+     */
+    public static List<String> strings() {
+        return stream()
+                .map(BitcoinNetwork::toString)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * @return stream of all instances of this enum
+     */
+    private static Stream<BitcoinNetwork> stream() {
+        return Arrays.stream(values());
+    }
+
     // Create a Map that maps name Strings to networks for all instances
     private static Map<String, BitcoinNetwork> mergedNameMap() {
-        return Stream.of(values())
-                    .collect(HashMap::new,                  // Supply HashMaps as mutable containers
-                        BitcoinNetwork::accumulateNames,    // Accumulate one network into hashmap
-                        Map::putAll);                       // Combine two containers
+        return stream()
+                .collect(HashMap::new,                  // Supply HashMaps as mutable containers
+                    BitcoinNetwork::accumulateNames,    // Accumulate one network into hashmap
+                    Map::putAll);                       // Combine two containers
     }
 
     // Add allNames for this Network as keys to a map that can be used to find it

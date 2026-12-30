@@ -18,8 +18,13 @@ package org.bitcoinj.base;
 
 import org.junit.Test;
 
+import static org.bitcoinj.base.BitcoinNetwork.MAINNET;
+import static org.bitcoinj.base.BitcoinNetwork.REGTEST;
+import static org.bitcoinj.base.BitcoinNetwork.SIGNET;
+import static org.bitcoinj.base.BitcoinNetwork.TESTNET;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class BitcoinNetworkTest {
     @Test
@@ -78,5 +83,52 @@ public class BitcoinNetworkTest {
     @Test
     public void fromIdString_notExisting() {
         assertFalse(BitcoinNetwork.fromIdString("a.b.c").isPresent());
+    }
+
+    @Test
+    public void testLegacyAddressValidity() {
+        LegacyAddress m = LegacyAddress.fromBase58("Fbvi6bnjhAjghrwk76S8auXu3qFkj4iMrf", MAINNET);
+        LegacyAddress t = LegacyAddress.fromBase58("n4eA2nbYqErp7H6jebchxAN59DmNpMwi9g", TESTNET);
+
+        assertTrue(MAINNET.isValidAddress(m));
+        assertTrue(TESTNET.isValidAddress(t));
+        assertTrue(SIGNET.isValidAddress(t));
+        assertTrue(REGTEST.isValidAddress(t));
+
+        assertFalse(MAINNET.isValidAddress(t));
+        assertFalse(TESTNET.isValidAddress(m));
+        assertFalse(SIGNET.isValidAddress(m));
+        assertFalse(REGTEST.isValidAddress(m));
+    }
+
+    @Test
+    public void testSegwitAddressValidity() {
+        SegwitAddress m = SegwitAddress.fromBech32("grs1qw508d6qejxtdg4y5r3zarvary0c5xw7k3k4sj5", MAINNET);
+        SegwitAddress t = SegwitAddress.fromBech32("tgrs1qy2lg7uqh56q6trvl2eh6qmrlxpzysank09q2xs", TESTNET);
+        SegwitAddress rt = SegwitAddress.fromBech32("grsrt1qspfueag7fvty7m8htuzare3xs898zvh3fr8z65", REGTEST);
+
+        assertTrue(MAINNET.isValidAddress(m));
+        assertTrue(TESTNET.isValidAddress(t));
+        assertTrue(SIGNET.isValidAddress(t));
+        assertTrue(REGTEST.isValidAddress(rt));
+
+        assertFalse(MAINNET.isValidAddress(t));
+        assertFalse(MAINNET.isValidAddress(rt));
+        assertFalse(TESTNET.isValidAddress(m));
+        assertFalse(TESTNET.isValidAddress(rt));
+        assertFalse(SIGNET.isValidAddress(m));
+        assertFalse(SIGNET.isValidAddress(rt));
+        assertFalse(REGTEST.isValidAddress(m));
+        assertFalse(REGTEST.isValidAddress(t));
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testLegacyAddressCheckThrow() {
+        MAINNET.checkAddress(LegacyAddress.fromBase58("n4eA2nbYqErp7H6jebchxAN59DmNpMwi9g", TESTNET));
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testSegwitAddressCheckThrow() {
+        MAINNET.checkAddress(SegwitAddress.fromBech32("tgrs1qy2lg7uqh56q6trvl2eh6qmrlxpzysank09q2xs", TESTNET));
     }
 }

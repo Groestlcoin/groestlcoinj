@@ -5,25 +5,39 @@ plugins {
     id 'com.google.protobuf'
     id 'maven-publish'
     id 'eclipse'
-    id 'signing'
 }
 
-version = '0.17-alpha2'
+version = '0.17.2-SNAPSHOT'
 
 dependencies {
-    api 'org.bouncycastle:bcprov-jdk15to18:1.75'
-    api 'com.google.guava:guava:32.1.1-android'
-    api 'com.google.protobuf:protobuf-javalite:3.22.3'
-    implementation 'org.slf4j:slf4j-api:2.0.7'
+    api 'org.bouncycastle:bcprov-jdk15to18:1.85.1'
+    api 'com.google.guava:guava:33.4.0-android'
+    api 'com.google.protobuf:protobuf-javalite:4.33.4'
+    implementation 'com.google.code.findbugs:jsr305:3.0.2'
+    implementation 'org.slf4j:slf4j-api:2.0.18'
     implementation 'net.jcip:jcip-annotations:1.0'
     testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.easymock:easymock:5.1.0'
-    testImplementation 'com.fasterxml.jackson.core:jackson-databind:2.15.2'
-    testImplementation 'org.slf4j:slf4j-jdk14:2.0.7'
-    testImplementation 'nl.jqno.equalsverifier:equalsverifier:3.15'
-    testImplementation 'org.hamcrest:hamcrest-library:2.2'
+    testImplementation 'org.easymock:easymock:5.6.0'
+    testImplementation 'com.fasterxml.jackson.core:jackson-databind:2.21.5'
+    testImplementation 'org.slf4j:slf4j-jdk14:2.0.18'
+    testImplementation 'nl.jqno.equalsverifier:equalsverifier:3.18.2'
+    testImplementation 'org.hamcrest:hamcrest-library:3.0'
     testImplementation 'pl.pragmatists:JUnitParams:1.1.1'
     implementation 'de.sfuhrm:saphir-hash-core:3.0.10'
+}
+
+// Prevent newer Gradle from switching to JRE version of Guava
+def gradleVersionTargetJVM = GradleVersion.version("7.0")
+if (GradleVersion.current().compareTo(gradleVersionTargetJVM) > 0) {
+    dependencies.constraints {
+        implementation("com.google.guava:guava") {
+            attributes {
+                attribute(
+                        TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE,
+                        objects.named(TargetJvmEnvironment, TargetJvmEnvironment.ANDROID))
+            }
+        }
+    }
 }
 
 sourceCompatibility = 8
@@ -41,7 +55,7 @@ compileJava {
 
 protobuf {
     protoc {
-        artifact = 'com.google.protobuf:protoc:3.22.3'
+        artifact = 'com.google.protobuf:protoc:4.29.3'
     }
     generateProtoTasks {
         all().each { task ->
@@ -52,7 +66,6 @@ protobuf {
             }
         }
     }
-    generatedFilesBaseDir = new File(projectDir, '/src') // workaround for '$projectDir/src'
 }
 
 tasks.withType(Test) {
@@ -120,12 +133,16 @@ task sourcesJar(type: Jar, dependsOn: classes) {
 }
 
 assemble.dependsOn('pom')
-task('pom', type: Copy) {
+task('pom') {
     dependsOn 'generatePomFileForMavenJavaPublication'
-    from "${buildDir}/publications/mavenJava/pom-default.xml"
-    into "${buildDir}/libs"
-    rename 'pom-default.xml', 'groestlcoinj-core-' + version + '.pom'
+    inputs.file("${buildDir}/publications/mavenJava/pom-default.xml")
+    outputs.file("${buildDir}/libs/groestlcoinj-core-${version}.pom")
     doLast {
+        project.copy {
+            from "${buildDir}/publications/mavenJava/pom-default.xml"
+            into "${buildDir}/libs"
+            rename 'pom-default.xml', "groestlcoinj-core-${version}.pom"
+        }
         ant.checksum algorithm: 'md5', file: "${buildDir}/libs/groestlcoinj-core-${version}.pom"
         ant.checksum algorithm: 'sha1', file: "${buildDir}/libs/groestlcoinj-core-${version}.pom"
     }
@@ -160,27 +177,7 @@ publishing {
             artifact javadocJar
 
             pom {
-                name = "groestlcoinj-core"
                 description = 'A Java Groestlcoin library'
-                url = 'https://github.com/Groestlcoin/groestlcoinj'
-                scm {
-                    connection = 'scm:svn:https://github.com/Groestlcoin/groestlcoinj'
-                    developerConnection = 'scm:svn:https://github.com/Groestlcoin/groestlcoinj'
-                    url = 'https://github.com/Groestlcoin/groestlcoinj'
-                }
-                licenses {
-                    license {
-                        name = 'The Apache License, Version 2.0'
-                        url = 'http://www.apache.org/licenses/LICENSE-2.0.txt'
-                    }
-                }
-                developers {
-                    developer {
-                        id = 'hashengineering'
-                        name = 'HashEngineering'
-                        email = 'hashengineeringsolutions@gmail.com'
-                    }
-                }
             }
         }
     }
@@ -206,9 +203,6 @@ tasks.withType(Javadoc) {
     options.addStringOption('charSet', 'UTF-8')
 }
 
-signing {
-    sign publishing.publications.mavenJava
-}
 
 javadoc {
     if(JavaVersion.current().isJava9Compatible()) {

@@ -51,9 +51,25 @@ import static org.bitcoinj.base.internal.Preconditions.check;
 public class VersionMessage extends BaseMessage {
 
     /** The version of this library release, as a string. */
-    public static final String BITCOINJ_VERSION = "0.17-alpha2";
+    public static final String BITCOINJ_VERSION = "0.17.2-SNAPSHOT";
     /** The value that is prepended to the subVer field of this application. */
     public static final String LIBRARY_SUBVER = "/groestlcoinj:" + BITCOINJ_VERSION + "/";
+
+    /** @deprecated use {@link Services#NODE_NETWORK} */
+    @Deprecated
+    public static final int NODE_NETWORK = 1 << 0;
+    /** @deprecated use {@link Services#NODE_BLOOM} */
+    @Deprecated
+    public static final int NODE_BLOOM = 1 << 2;
+    /** @deprecated use {@link Services#NODE_WITNESS} */
+    @Deprecated
+    public static final int NODE_WITNESS = 1 << 3;
+    /** @deprecated use {@link Services#NODE_NETWORK_LIMITED} */
+    @Deprecated
+    public static final int NODE_NETWORK_LIMITED = 1 << 10;
+    /** @deprecated use {@link Services#NODE_BITCOIN_CASH} */
+    @Deprecated
+    public static final int NODE_BITCOIN_CASH = 1 << 5;
 
     /**
      * The version number of the protocol spoken.
@@ -280,5 +296,11 @@ public class VersionMessage extends BaseMessage {
     @Deprecated
     public boolean isPingPongSupported() {
         return true;
+    }
+
+    /** @deprecated use {@link Services#of(long)} and {@link Services#toString()} */
+    @Deprecated
+    public static String toStringServices(long services) {
+        return Services.of(services).toString();
     }
 }

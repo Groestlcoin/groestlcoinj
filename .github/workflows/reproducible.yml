@@ -1,0 +1,34 @@
+name: Reproducible Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  reproducible:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install buildah
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends buildah
+      - name: Build reproducible artifacts
+        run: |
+          mkdir -p output
+          sudo buildah build --file build.Containerfile --output type=local,dest=output .
+          sudo chown -R "$(id -u):$(id -g)" output
+      - name: Generate checksums
+        run: |
+          cd output
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../SHA256SUMS
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: groestlcoinj-reproducible-build
+          path: |
+            output/
+            SHA256SUMS
+          if-no-files-found: error

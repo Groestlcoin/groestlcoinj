@@ -64,21 +64,20 @@ public class ByteUtils {
 
     /**
      * <p>
-     * The regular {@link BigInteger#toByteArray()} includes the sign bit of the number and
-     * might result in an extra byte addition. This method removes this extra byte.
+     * The built-in {@link BigInteger#toByteArray()} includes the sign bit of the number and
+     * may result in an extra byte in cases of unsigned data. This method removes this extra byte.
      * </p>
      * <p>
-     * Assuming only positive numbers, it's possible to discriminate if an extra byte
-     * is added by checking if the first element of the array is 0 (0000_0000).
-     * Due to the minimal representation provided by BigInteger, it means that the bit sign
-     * is the least significant bit 0000_000<b>0</b> .
-     * Otherwise the representation is not minimal.
-     * For example, if the sign bit is 0000_00<b>0</b>0, then the representation is not minimal due to the rightmost zero.
+     * Assuming only positive numbers, it's possible to tell if an extra byte
+     * was added by checking if the first element of the array is 0 (0000_0000).
+     * Due to the guarantee of a minimal representation provided by BigInteger, we know that the sign bit
+     * will be the least significant bit 0000_000<b>0</b> of a zero-value first byte.
+     * Otherwise the representation would not be minimal.
      * </p>
-     * This is the antagonist to {@link #bytesToBigInteger(byte[])}.
-     * @param b the integer to format into a byte array
-     * @param numBytes the desired size of the resulting byte array
-     * @return numBytes byte long array.
+     * This is the inverse of {@link #bytesToBigInteger(byte[])}.
+     * @param b the non-negative integer to format into a byte array
+     * @param numBytes the maximum allowed size of the resulting byte array
+     * @return byte array of max length {@code numBytes}
      */
     public static byte[] bigIntegerToBytes(BigInteger b, int numBytes) {
         checkArgument(b.signum() >= 0, () -> "b must be positive or zero: " + b);
@@ -95,7 +94,7 @@ public class ByteUtils {
     }
 
     /**
-     * Converts an array of bytes into a positive BigInteger. This is the antagonist to
+     * Converts an array of bytes into a positive BigInteger. This is the inverse of
      * {@link #bigIntegerToBytes(BigInteger, int)}.
      *
      * @param bytes to convert into a BigInteger
@@ -122,23 +121,6 @@ public class ByteUtils {
     }
 
     /**
-     * Write a 16-bit integer to a given byte array in little-endian format, starting at a given offset.
-     * <p>
-     * The value is expected as an unsigned {@code int} as per the Java Unsigned Integer API.
-     *
-     * @param val    value to be written
-     * @param out    buffer to be written into
-     * @param offset offset into the buffer
-     * @throws ArrayIndexOutOfBoundsException if offset points outside of the buffer, or
-     *                                        if the value doesn't fit the remaining buffer
-     */
-    public static void writeInt16LE(int val, byte[] out, int offset) throws ArrayIndexOutOfBoundsException {
-        check(offset >= 0 && offset <= out.length - 2, () ->
-                new ArrayIndexOutOfBoundsException(offset));
-        writeInt16LE(val, ByteBuffer.wrap(out, offset, out.length - offset));
-    }
-
-    /**
      * Write a 16-bit integer to a given buffer in big-endian format.
      * <p>
      * The value is expected as an unsigned {@code int} as per the Java Unsigned Integer API.
@@ -152,23 +134,6 @@ public class ByteUtils {
         checkArgument(val >= 0 && val <= MAX_UNSIGNED_SHORT, () ->
                 "value out of range: " + val);
         return buf.order(ByteOrder.BIG_ENDIAN).putShort((short) val);
-    }
-
-    /**
-     * Write a 16-bit integer to a given byte array in big-endian format, starting at a given offset.
-     * <p>
-     * The value is expected as an unsigned {@code int} as per the Java Unsigned Integer API.
-     *
-     * @param val    value to be written
-     * @param out    buffer to be written into
-     * @param offset offset into the buffer
-     * @throws ArrayIndexOutOfBoundsException if offset points outside of the buffer, or
-     *                                        if the value doesn't fit the remaining buffer
-     */
-    public static void writeInt16BE(int val, byte[] out, int offset) throws ArrayIndexOutOfBoundsException {
-        check(offset >= 0 && offset <= out.length - 2, () ->
-                new ArrayIndexOutOfBoundsException(offset));
-        writeInt16BE(val, ByteBuffer.wrap(out, offset, out.length - offset));
     }
 
     /**
@@ -222,24 +187,7 @@ public class ByteUtils {
     /**
      * Write a 32-bit integer to a given buffer in big-endian format.
      * <p>
-     * The value is expected as an unsigned {@code long} as per the Java Unsigned Integer API.
-     *
-     * @param val value to be written
-     * @param buf buffer to be written into
-     * @return the buffer
-     * @throws BufferOverflowException if the value doesn't fit the remaining buffer
-     */
-    public static ByteBuffer writeInt32BE(long val, ByteBuffer buf) throws BufferOverflowException {
-        checkArgument(val >= 0 && val <= MAX_UNSIGNED_INTEGER, () ->
-                "value out of range: " + val);
-        return buf.order(ByteOrder.BIG_ENDIAN).putInt((int) val);
-    }
-
-    /**
-     * Write a 32-bit integer to a given buffer in big-endian format.
-     * <p>
-     * The value is expected as a signed or unsigned {@code int}. If you've got an unsigned {@code long} as per the
-     * Java Unsigned Integer API, use {@link #writeInt32BE(long, ByteBuffer)}.
+     * The value is expected as a signed or unsigned {@code int}.
      *
      * @param val value to be written
      * @param buf buffer to be written into
@@ -253,25 +201,7 @@ public class ByteUtils {
     /**
      * Write a 32-bit integer to a given byte array in big-endian format, starting at a given offset.
      * <p>
-     * The value is expected as an unsigned {@code long} as per the Java Unsigned Integer API.
-     *
-     * @param val    value to be written
-     * @param out    buffer to be written into
-     * @param offset offset into the buffer
-     * @throws ArrayIndexOutOfBoundsException if offset points outside of the buffer, or
-     *                                        if the value doesn't fit the remaining buffer
-     */
-    public static void writeInt32BE(long val, byte[] out, int offset) throws ArrayIndexOutOfBoundsException {
-        check(offset >= 0 && offset <= out.length - 4, () ->
-                new ArrayIndexOutOfBoundsException(offset));
-        writeInt32BE(val, ByteBuffer.wrap(out, offset, out.length - offset));
-    }
-
-    /**
-     * Write a 32-bit integer to a given byte array in big-endian format, starting at a given offset.
-     * <p>
-     * The value is expected as a signed or unsigned {@code int}. If you've got an unsigned {@code long} as per the
-     * Java Unsigned Integer API, use {@link #writeInt32BE(long, byte[], int)}.
+     * The value is expected as a signed or unsigned {@code int}.
      *
      * @param val    value to be written
      * @param out    buffer to be written into
@@ -320,7 +250,7 @@ public class ByteUtils {
      * The value is expected as an unsigned {@code int} as per the Java Unsigned Integer API.
      *
      * @param val    value to be written
-     * @param stream strean to be written into
+     * @param stream stream to be written into
      * @throws IOException if an I/O error occurs
      */
     public static void writeInt16LE(int val, OutputStream stream) throws IOException {
@@ -335,7 +265,7 @@ public class ByteUtils {
      * The value is expected as an unsigned {@code int} as per the Java Unsigned Integer API.
      *
      * @param val    value to be written
-     * @param stream strean to be written into
+     * @param stream stream to be written into
      * @throws IOException if an I/O error occurs
      */
     public static void writeInt16BE(int val, OutputStream stream) throws IOException {
@@ -366,7 +296,7 @@ public class ByteUtils {
      * The value is expected as an unsigned {@code long} as per the Java Unsigned Integer API.
      *
      * @param val    value to be written
-     * @param stream strean to be written into
+     * @param stream stream to be written into
      * @throws IOException if an I/O error occurs
      */
     public static void writeInt32LE(long val, OutputStream stream) throws IOException {
@@ -378,25 +308,10 @@ public class ByteUtils {
     /**
      * Write a 32-bit integer to a given output stream in big-endian format.
      * <p>
-     * The value is expected as an unsigned {@code long} as per the Java Unsigned Integer API.
-     *
-     * @param val    value to be written
-     * @param stream strean to be written into
-     * @throws IOException if an I/O error occurs
-     */
-    public static void writeInt32BE(long val, OutputStream stream) throws IOException {
-        byte[] buf = new byte[4];
-        writeInt32BE(val, ByteBuffer.wrap(buf));
-        stream.write(buf);
-    }
-
-    /**
-     * Write a 32-bit integer to a given output stream in big-endian format.
-     * <p>
      * The value is expected as a signed or unsigned {@code int}.
      *
      * @param val    value to be written
-     * @param stream strean to be written into
+     * @param stream stream to be written into
      * @throws IOException if an I/O error occurs
      */
     public static void writeInt32BE(int val, OutputStream stream) throws IOException {
@@ -411,7 +326,7 @@ public class ByteUtils {
      * The value is expected as a signed or unsigned {@code long}.
      *
      * @param val    value to be written
-     * @param stream strean to be written into
+     * @param stream stream to be written into
      * @throws IOException if an I/O error occurs
      */
     public static void writeInt64LE(long val, OutputStream stream) throws IOException {
@@ -426,7 +341,7 @@ public class ByteUtils {
      * The value is expected as an unsigned {@link BigInteger}.
      *
      * @param val    value to be written
-     * @param stream strean to be written into
+     * @param stream stream to be written into
      * @throws IOException if an I/O error occurs
      */
     public static void writeInt64LE(BigInteger val, OutputStream stream) throws IOException {
@@ -741,5 +656,18 @@ public class ByteUtils {
 
     private static int compareUnsigned(byte a, byte b) {
         return Byte.toUnsignedInt(a) - Byte.toUnsignedInt(b);
+    }
+
+    /**
+     * Concatenate two byte arrays
+     * @param b1 first byte array
+     * @param b2 second byte array
+     * @return new concatenated byte array
+     */
+    public static byte[] concat(byte[] b1, byte[] b2) {
+        byte[] result = new byte[b1.length + b2.length];
+        System.arraycopy(b1, 0, result, 0, b1.length);
+        System.arraycopy(b2, 0, result, b1.length, b2.length);
+        return result;
     }
 }

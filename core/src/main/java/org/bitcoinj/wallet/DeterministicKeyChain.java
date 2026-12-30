@@ -44,6 +44,7 @@ import org.bitcoinj.script.Script;
 import org.bitcoinj.utils.ListenerRegistration;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.listeners.KeyChainEventListener;
+import org.bitcoinj.protobuf.wallet.Protos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -397,7 +398,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         basicKeyChain = new BasicKeyChain(crypter);
         if (!seed.isEncrypted()) {
             rootKey = HDKeyDerivation.createMasterPrivateKey(Objects.requireNonNull(seed.getSeedBytes()));
-            Optional<Instant> creationTime = seed.creationTime();
+            Optional<Instant> creationTime = seed.getCreationTime();
             if (creationTime.isPresent())
                 rootKey.setCreationTime(creationTime.get());
             else
@@ -444,9 +445,11 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
         basicKeyChain.importKey(rootKey);
 
         for (HDPath path : getAccountPath().ancestors()) {
-            encryptNonLeaf(aesKey, chain, rootKey, path);
+            DeterministicKey parent = this.getKeyByPath(path.parent());
+            encryptNonLeaf(aesKey, chain, parent, path);
         }
-        DeterministicKey account = encryptNonLeaf(aesKey, chain, rootKey, getAccountPath());
+        DeterministicKey accountParent = this.getKeyByPath(getAccountPath().parent());
+        DeterministicKey account = encryptNonLeaf(aesKey, chain, accountParent, getAccountPath());
         externalParentKey = encryptNonLeaf(aesKey, chain, account, getAccountPath().extend(EXTERNAL_SUBPATH));
         internalParentKey = encryptNonLeaf(aesKey, chain, account, getAccountPath().extend(INTERNAL_SUBPATH));
 
@@ -727,8 +730,8 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
     @Override
     public Instant earliestKeyCreationTime() {
         return (seed != null ?
-                seed.creationTime() :
-                getWatchingKey().creationTime()
+                seed.getCreationTime() :
+                getWatchingKey().getCreationTime()
         ).orElse(Instant.EPOCH);
     }
 
@@ -898,7 +901,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
                     throw new UnreadableWalletException("Deterministic key missing extra data: " + key);
                 byte[] chainCode = key.getDeterministicKey().getChainCode().toByteArray();
                 // Deserialize the public key and path.
-                LazyECPoint pubkey = new LazyECPoint(ECKey.CURVE.getCurve(), key.getPublicKey().toByteArray());
+                LazyECPoint pubkey = new LazyECPoint(key.getPublicKey().toByteArray());
                 // Deserialize the path through the tree.
                 final HDPath path = HDPath.deserialize(key.getDeterministicKey().getPathList());
                 if (key.hasOutputScriptType())
@@ -1449,7 +1452,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
                     builder.append("Seed is encrypted\n");
             }
             builder.append("Seed birthday:     ");
-            Optional<Instant> seedCreationTime = seed.creationTime();
+            Optional<Instant> seedCreationTime = seed.getCreationTime();
             if (seedCreationTime.isPresent())
                 builder.append(seedCreationTime.get().getEpochSecond()).append("  [")
                         .append(TimeUtils.dateTimeFormat(seedCreationTime.get())).append("]");
@@ -1458,7 +1461,7 @@ public class DeterministicKeyChain implements EncryptableKeyChain {
             builder.append("\n");
         } else {
             builder.append("Key birthday:      ");
-            Optional<Instant> watchingKeyCreationTime = watchingKey.creationTime();
+            Optional<Instant> watchingKeyCreationTime = watchingKey.getCreationTime();
             if (watchingKeyCreationTime.isPresent())
                 builder.append(watchingKeyCreationTime.get().getEpochSecond()).append("  [")
                         .append(TimeUtils.dateTimeFormat(watchingKeyCreationTime.get())).append("]");

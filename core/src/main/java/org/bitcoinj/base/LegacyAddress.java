@@ -18,10 +18,11 @@
 
 package org.bitcoinj.base;
 
+import org.bitcoinj.base.BitcoinNetwork;
 import org.bitcoinj.base.exceptions.AddressFormatException;
 import org.bitcoinj.base.internal.ByteUtils;
-import org.bitcoinj.crypto.ECKey;
 import org.bitcoinj.core.NetworkParameters;
+import org.bitcoinj.crypto.ECKey;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -31,8 +32,6 @@ import java.util.EnumSet;
 import java.util.Objects;
 import java.util.stream.Stream;
 
-import static org.bitcoinj.base.BitcoinNetwork.*;
-
 /**
  * <p>A Bitcoin address looks like 1MsScoe2fTJoq4ZPdQgqyhgWeoNamYPevy and is derived from an elliptic curve public key
  * plus a set of network parameters. Not to be confused with a {@link org.bitcoinj.core.PeerAddress}
@@ -40,7 +39,7 @@ import static org.bitcoinj.base.BitcoinNetwork.*;
  *
  * <p>A standard address is built by taking the RIPE-MD160 hash of the public key bytes, with a version prefix and a
  * checksum suffix, then encoding it textually as base58. The version prefix is used to both denote the network for
- * which the address is valid (see {@link NetworkParameters}, and also to indicate how the bytes inside the address
+ * which the address is valid (see {@link BitcoinNetwork}, and also to indicate how the bytes inside the address
  * should be interpreted. Whilst almost all addresses today are hashes of public keys, another (currently unsupported
  * type) can contain a hash of a script instead.</p>
  */
@@ -161,14 +160,14 @@ public class LegacyAddress implements Address {
      * Construct a {@link LegacyAddress} from its base58 form.
      * 
      * @param params
-     *            expected network this address is valid for, or null if if the network should be derived from the
+     *            expected network this address is valid for, or null if the network should be derived from the
      *            base58
      * @param base58
      *            base58-encoded textual form of the address
      * @throws AddressFormatException
      *             if the given base58 doesn't parse or the checksum is invalid
      * @throws AddressFormatException.WrongNetwork
-     *             if the given address is valid but for a different chain (eg testnet vs mainnet)
+     *             if the given address is valid but for a different chain (e.g. testnet vs mainnet)
      * @deprecated Use {@link #fromBase58(String, Network)}
      */
     @Deprecated
@@ -183,7 +182,7 @@ public class LegacyAddress implements Address {
      * @param base58  base58-encoded textual form of the address
      * @param network expected network this address is valid for
      * @throws AddressFormatException              if the given base58 doesn't parse or the checksum is invalid
-     * @throws AddressFormatException.WrongNetwork if the given address is valid but for a different chain (eg testnet vs mainnet)
+     * @throws AddressFormatException.WrongNetwork if the given address is valid but for a different chain (e.g. testnet vs mainnet)
      */
     public static LegacyAddress fromBase58(String base58, @Nonnull Network network)
             throws AddressFormatException, AddressFormatException.WrongNetwork {
@@ -295,9 +294,9 @@ public class LegacyAddress implements Address {
      * Address header of legacy P2PKH addresses for standard Bitcoin networks.
      */
     public enum AddressHeader {
-        X36(36, MAINNET),
-        X111(111, TESTNET, REGTEST),
-        X6F(0x6f, SIGNET);
+        X36(36, BitcoinNetwork.MAINNET),
+        X111(111, BitcoinNetwork.TESTNET, BitcoinNetwork.REGTEST),
+        X6F(0x6f, BitcoinNetwork.SIGNET);
 
         private final int headerByte;
         private final EnumSet<BitcoinNetwork> networks;
@@ -327,8 +326,8 @@ public class LegacyAddress implements Address {
      * Address header of legacy P2SH addresses for standard Bitcoin networks.
      */
     public enum P2SHHeader {
-        X5(5, MAINNET),
-        X196(196, TESTNET, SIGNET, REGTEST);
+        X5(5, BitcoinNetwork.MAINNET),
+        X196(196, BitcoinNetwork.TESTNET, BitcoinNetwork.SIGNET, BitcoinNetwork.REGTEST);
 
         private final int headerByte;
         private final EnumSet<BitcoinNetwork> networks;

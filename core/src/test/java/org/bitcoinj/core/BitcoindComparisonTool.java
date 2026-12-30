@@ -78,7 +78,7 @@ public class BitcoindComparisonTool {
         FullBlockTestGenerator generator = new FullBlockTestGenerator(PARAMS);
         final RuleList blockList = generator.getBlocksToTest(false, runExpensiveTests, blockFile);
         final Map<Sha256Hash, Block> preloadedBlocks = new HashMap<>();
-        final Iterator<Block> blocks = new BlockFileLoader(PARAMS.network(), Arrays.asList(blockFile));
+        final Iterator<Block> blocks = new BlockFileLoader(PARAMS.network(), Arrays.asList(blockFile)).iterator();
 
         try {
             FullPrunedBlockStore store = new MemoryFullPrunedBlockStore(PARAMS, blockList.maximumReorgBlockCount);
@@ -188,9 +188,7 @@ public class BitcoindComparisonTool {
                     if (!found)
                         sendHeaders = headers;
                     bitcoind.sendMessage(new HeadersMessage(sendHeaders));
-                    InventoryMessage i = new InventoryMessage();
-                    for (Block b : sendHeaders)
-                        i.addBlock(b);
+                    InventoryMessage i = InventoryMessage.ofBlocks(sendHeaders);
                     bitcoind.sendMessage(i);
                 } catch (Exception e) {
                     throw new RuntimeException(e);
@@ -213,8 +211,7 @@ public class BitcoindComparisonTool {
 
         connectedFuture.get();
 
-        BlockLocator locator = new BlockLocator();
-        locator = locator.add(PARAMS.getGenesisBlock().getHash());
+        BlockLocator locator = new BlockLocator(Collections.singletonList(PARAMS.getGenesisBlock().getHash()));
         Sha256Hash hashTo = Sha256Hash.wrap("0000000000000000000000000000000000000000000000000000000000000000");
                 
         int rulesSinceFirstFail = 0;
@@ -272,8 +269,7 @@ public class BitcoindComparisonTool {
                 boolean shouldntRequest = blocksRequested.contains(nextBlock.getHash());
                 if (shouldntRequest)
                     blocksRequested.remove(nextBlock.getHash());
-                InventoryMessage message = new InventoryMessage();
-                message.addBlock(nextBlock);
+                InventoryMessage message = InventoryMessage.ofBlocks(nextBlock);
                 bitcoind.sendMessage(message);
                 log.info("Sent inv with block " + nextBlock.getHashAsString());
                 if (blocksPendingSend.contains(nextBlock.getHash())) {
@@ -302,8 +298,7 @@ public class BitcoindComparisonTool {
                 if (block.throwsException)
                     blocksRequested.remove(nextBlock.getHash());
                 //bitcoind.sendMessage(nextBlock);
-                locator = new BlockLocator();
-                locator = locator.add(bitcoindChainHead);
+                locator = new BlockLocator(Collections.singletonList(bitcoindChainHead));
                 bitcoind.sendMessage(new GetHeadersMessage(PARAMS.getSerializer().getProtocolVersion(), locator, hashTo));
                 bitcoind.sendPing().get();
                 if (!chain.getChainHead().getHeader().getHash().equals(bitcoindChainHead)) {

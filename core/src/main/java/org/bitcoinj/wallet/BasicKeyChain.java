@@ -31,6 +31,7 @@ import org.bitcoinj.crypto.KeyCrypterScrypt;
 import org.bitcoinj.utils.ListenerRegistration;
 import org.bitcoinj.utils.Threading;
 import org.bitcoinj.wallet.listeners.KeyChainEventListener;
+import org.bitcoinj.protobuf.wallet.Protos;
 
 import javax.annotation.Nullable;
 import java.time.Instant;
@@ -296,7 +297,7 @@ public class BasicKeyChain implements EncryptableKeyChain {
         lock.lock();
         try {
             return hashToKeys.values().stream()
-                    .map(key -> key.creationTime().orElse(Instant.EPOCH))
+                    .map(key -> key.getCreationTime().orElse(Instant.EPOCH))
                     .min(Instant::compareTo)
                     .orElse(Instant.MAX);
         } finally {
@@ -349,7 +350,7 @@ public class BasicKeyChain implements EncryptableKeyChain {
 
     /*package*/ static Protos.Key.Builder serializeEncryptableItem(EncryptableItem item) {
         Protos.Key.Builder proto = Protos.Key.newBuilder();
-        item.creationTime().ifPresent(creationTime -> proto.setCreationTimestamp(creationTime.toEpochMilli()));
+        item.getCreationTime().ifPresent(creationTime -> proto.setCreationTimestamp(creationTime.toEpochMilli()));
         if (item.isEncrypted() && item.getEncryptedData() != null) {
             // The encrypted data can be missing for an "encrypted" key in the case of a deterministic wallet for
             // which the leaf keys chain to an encrypted parent and rederive their private keys on the fly. In that
@@ -360,7 +361,7 @@ public class BasicKeyChain implements EncryptableKeyChain {
                     .setInitialisationVector(ByteString.copyFrom(data.initialisationVector)));
             // We don't allow mixing of encryption types at the moment.
             checkState(item.getEncryptionType() == Protos.Wallet.EncryptionType.ENCRYPTED_SCRYPT_AES);
-            proto.setType(Protos.Key.Type.ENCRYPTED_SCRYPT_AES);
+            proto.setType(Protos.Key.Type.ENCRYPTED);
         } else {
             final byte[] secret = item.getSecretBytes();
             // The secret might be missing in the case of a watching wallet, or a key for which the private key
@@ -400,9 +401,9 @@ public class BasicKeyChain implements EncryptableKeyChain {
             checkState(hashToKeys.isEmpty(), () ->
                     "tried to deserialize into a non-empty chain");
             for (Protos.Key key : keys) {
-                if (key.getType() != Protos.Key.Type.ORIGINAL && key.getType() != Protos.Key.Type.ENCRYPTED_SCRYPT_AES)
+                if (key.getType() != Protos.Key.Type.ORIGINAL && key.getType() != Protos.Key.Type.ENCRYPTED)
                     continue;
-                boolean encrypted = key.getType() == Protos.Key.Type.ENCRYPTED_SCRYPT_AES;
+                boolean encrypted = key.getType() == Protos.Key.Type.ENCRYPTED;
                 byte[] priv = key.hasSecretBytes() ? key.getSecretBytes().toByteArray() : null;
                 if (!key.hasPublicKey())
                     throw new UnreadableWalletException("Public key missing");
@@ -637,9 +638,9 @@ public class BasicKeyChain implements EncryptableKeyChain {
         try {
             ECKey oldest = null;
             for (ECKey key : hashToKeys.values()) {
-                Instant keyTime = key.creationTime().orElse(Instant.EPOCH);
+                Instant keyTime = key.getCreationTime().orElse(Instant.EPOCH);
                 if (keyTime.isAfter(time)) {
-                    if (oldest == null || oldest.creationTime().orElse(Instant.EPOCH).isAfter(keyTime))
+                    if (oldest == null || oldest.getCreationTime().orElse(Instant.EPOCH).isAfter(keyTime))
                         oldest = key;
                 }
             }
@@ -662,7 +663,7 @@ public class BasicKeyChain implements EncryptableKeyChain {
         try {
             List<ECKey> results = new LinkedList<>();
             for (ECKey key : hashToKeys.values()) {
-                Instant keyTime = key.creationTime().orElse(Instant.EPOCH);
+                Instant keyTime = key.getCreationTime().orElse(Instant.EPOCH);
                 if (keyTime.isBefore(time)) {
                     results.add(key);
                 }

@@ -30,7 +30,7 @@ import static org.bitcoinj.base.internal.Preconditions.checkState;
  * Network parameters for the regression test mode of bitcoind in which all blocks are trivially solvable.
  */
 public class RegTestParams extends BitcoinNetworkParams {
-    private static final long GENESIS_TIME = 1440000002L;
+    private static final Instant GENESIS_TIME = Instant.ofEpochSecond(1440000002L);
     private static final long GENESIS_NONCE = 6556309;
     private static final Sha256Hash GENESIS_HASH = Sha256Hash.wrap("000000ffbb50fc9898cdd36ec163e6ba23230164c0052a28876255b7dcf2cd36");
 
@@ -82,11 +82,9 @@ public class RegTestParams extends BitcoinNetworkParams {
     public Block getGenesisBlock() {
         synchronized (GENESIS_HASH) {
             if (genesisBlock == null) {
-                genesisBlock = Block.createGenesis();
-                genesisBlock.setDifficultyTarget(Block.STANDARD_MAX_DIFFICULTY_TARGET_TESTNET);
+                genesisBlock = Block.createGenesis(GENESIS_TIME,
+                        Block.STANDARD_MAX_DIFFICULTY_TARGET_TESTNET, GENESIS_NONCE);
                 genesisBlock.setVersion(3);
-                genesisBlock.setTime(Instant.ofEpochSecond(GENESIS_TIME));
-                genesisBlock.setNonce(GENESIS_NONCE);
                 checkState(genesisBlock.getHash().equals(GENESIS_HASH), () ->
                         "invalid genesis hash");
             }

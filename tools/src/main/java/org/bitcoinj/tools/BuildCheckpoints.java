@@ -18,9 +18,15 @@
 package org.bitcoinj.tools;
 
 import org.bitcoinj.base.BitcoinNetwork;
-import org.bitcoinj.base.Sha256Hash;
 import org.bitcoinj.base.internal.TimeUtils;
-import org.bitcoinj.core.*;
+import org.bitcoinj.core.BlockChain;
+import org.bitcoinj.core.CheckpointManager;
+import org.bitcoinj.core.Context;
+import org.bitcoinj.core.NetworkParameters;
+import org.bitcoinj.core.Peer;
+import org.bitcoinj.core.PeerAddress;
+import org.bitcoinj.core.PeerGroup;
+import org.bitcoinj.core.StoredBlock;
 import org.bitcoinj.net.discovery.DnsDiscovery;
 import org.bitcoinj.store.BlockStore;
 import org.bitcoinj.store.MemoryBlockStore;
@@ -28,20 +34,18 @@ import org.bitcoinj.utils.BriefLogFormatter;
 import org.bitcoinj.utils.Threading;
 import picocli.CommandLine;
 
-import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.DigestOutputStream;
-import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -166,44 +170,21 @@ public class BuildCheckpoints implements Callable<Integer> {
 
         checkState(checkpoints.size() > 0);
 
-        final File plainFile = new File("checkpoints" + suffix);
         final File textFile = new File("checkpoints" + suffix + ".txt");
 
         // Write checkpoint data out.
-        writeBinaryCheckpoints(checkpoints, plainFile);
         writeTextualCheckpoints(checkpoints, textFile);
 
         peerGroup.stop();
         store.close();
 
         // Sanity check the created files.
-        sanityCheck(plainFile, checkpoints.size());
         sanityCheck(textFile, checkpoints.size());
 
         return 0;
     }
 
-    private static void writeBinaryCheckpoints(TreeMap<Integer, StoredBlock> checkpoints, File file) throws Exception {
-        MessageDigest digest = Sha256Hash.newDigest();
-        try (FileOutputStream fileOutputStream = new FileOutputStream(file, false);
-                DigestOutputStream digestOutputStream = new DigestOutputStream(fileOutputStream, digest);
-                DataOutputStream dataOutputStream = new DataOutputStream(digestOutputStream)) {
-            digestOutputStream.on(false);
-            dataOutputStream.writeBytes("CHECKPOINTS 1");
-            dataOutputStream.writeInt(0); // Number of signatures to read. Do this later.
-            digestOutputStream.on(true);
-            dataOutputStream.writeInt(checkpoints.size());
-            ByteBuffer buffer = ByteBuffer.allocate(StoredBlock.COMPACT_SERIALIZED_SIZE);
-            for (StoredBlock block : checkpoints.values()) {
-                block.serializeCompact(buffer);
-                dataOutputStream.write(buffer.array());
-                ((Buffer) buffer).position(0);
-            }
-            Sha256Hash checkpointsHash = Sha256Hash.wrap(digest.digest());
-            System.out.println("Hash of checkpoints data is " + checkpointsHash);
-            System.out.println("Checkpoints written to '" + file.getCanonicalPath() + "'.");
-        }
-    }
+    private static final BigInteger MAX_WORK_V1 = new BigInteger(/* 12 bytes */ "ffffffffffffffffffffffff", 16);
 
     private static void writeTextualCheckpoints(TreeMap<Integer, StoredBlock> checkpoints, File file)
             throws IOException {
@@ -212,11 +193,18 @@ public class BuildCheckpoints implements Callable<Integer> {
             writer.println("TXT CHECKPOINTS 1");
             writer.println("0"); // Number of signatures to read. Do this later.
             writer.println(checkpoints.size());
-            ByteBuffer buffer = ByteBuffer.allocate(StoredBlock.COMPACT_SERIALIZED_SIZE);
+            ByteBuffer bufferV1 = ByteBuffer.allocate(StoredBlock.COMPACT_SERIALIZED_SIZE);
+            ByteBuffer bufferV2 = ByteBuffer.allocate(StoredBlock.COMPACT_SERIALIZED_SIZE_V2);
             for (StoredBlock block : checkpoints.values()) {
-                block.serializeCompact(buffer);
-                writer.println(CheckpointManager.BASE64.encode(buffer.array()));
-                ((Buffer) buffer).position(0);
+                if (block.getChainWork().compareTo(MAX_WORK_V1) <= 0) {
+                    ((Buffer) bufferV1).rewind();
+                    block.serializeCompact(bufferV1);
+                    writer.println(CheckpointManager.BASE64.encode(bufferV1.array()));
+                } else {
+                    ((Buffer) bufferV2).rewind();
+                    block.serializeCompactV2(bufferV2);
+                    writer.println(CheckpointManager.BASE64.encode(bufferV2.array()));
+                }
             }
             System.out.println("Checkpoints written to '" + file.getCanonicalPath() + "'.");
         }
@@ -244,10 +232,10 @@ public class BuildCheckpoints implements Callable<Integer> {
             checkState(test.getHeader().getHashAsString()
                     .equals("000000c5abc7a045ff1bd8730c9ecb7244449e28f5f92716822205d39a9f4bda"));
         } else if (params.network() == BitcoinNetwork.SIGNET) {
-            StoredBlock test = manager.getCheckpointBefore(Instant.ofEpochSecond(1683756408)); // 2022-01-12
+            StoredBlock test = manager.getCheckpointBefore(Instant.ofEpochSecond(1683726353)); // 2023-05-10
             checkState(test.getHeight() == 1199520);
             checkState(test.getHeader().getHashAsString()
-                    .equals("000002ad16c4fcd0c77115c0ba1bfa9ea2c13c4af47681cee193dd322967f1c4"));
+                    .equals("0000029c6bf7c4966f4f7c0b6750ee780673ba65223817bbb3e90448ba848317"));
         }
     }
 

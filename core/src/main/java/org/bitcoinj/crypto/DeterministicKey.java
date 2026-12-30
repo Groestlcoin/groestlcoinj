@@ -17,8 +17,8 @@
 
 package org.bitcoinj.crypto;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
+import com.google.common.primitives.UnsignedBytes;
 import com.hashengineering.crypto.Groestl;
 import org.bitcoinj.base.Network;
 import org.bitcoinj.base.ScriptType;
@@ -308,7 +308,7 @@ public class DeterministicKey extends ECKey {
         EncryptedData encryptedPrivateKey = keyCrypter.encrypt(privKeyBytes, aesKey);
         DeterministicKey key = new DeterministicKey(childNumberPath, chainCode, keyCrypter, pub, encryptedPrivateKey, newParent);
         if (newParent == null) {
-            Optional<Instant> creationTime = this.creationTime();
+            Optional<Instant> creationTime = this.getCreationTime();
             if (creationTime.isPresent())
                 key.setCreationTime(creationTime.get());
             else
@@ -388,7 +388,7 @@ public class DeterministicKey extends ECKey {
         if (!Arrays.equals(key.getPubKey(), getPubKey()))
             throw new KeyCrypterException.PublicPrivateMismatch("Provided AES key is wrong");
         if (parent == null) {
-            Optional<Instant> creationTime = this.creationTime();
+            Optional<Instant> creationTime = this.getCreationTime();
             if (creationTime.isPresent())
                 key.setCreationTime(creationTime.get());
             else
@@ -484,7 +484,7 @@ public class DeterministicKey extends ECKey {
         return key;
     }
 
-    @VisibleForTesting
+    // For testing only
     byte[] serialize(Network network, boolean pub) {
         return serialize(network, pub, ScriptType.P2PKH);
     }
@@ -492,7 +492,6 @@ public class DeterministicKey extends ECKey {
     /**
      * @deprecated Use {@link #serialize(Network, boolean)}
      */
-    @VisibleForTesting
     @Deprecated
     byte[] serialize(NetworkParameters params, boolean pub) {
         return serialize(params.network(), pub);
@@ -509,7 +508,7 @@ public class DeterministicKey extends ECKey {
             ser.putInt(pub ? params.getBip32HeaderP2WPKHpub() : params.getBip32HeaderP2WPKHpriv());
         else
             throw new IllegalStateException(outputScriptType.toString());
-        ser.put((byte) getDepth());
+        ser.put(UnsignedBytes.checkedCast(getDepth()));
         ser.putInt(getParentFingerprint());
         ser.putInt(getChildNumber().i());
         ser.put(getChainCode());
@@ -659,7 +658,7 @@ public class DeterministicKey extends ECKey {
         final boolean priv = header == params.getBip32HeaderP2PKHpriv() || header == params.getBip32HeaderP2WPKHpriv();
         if (!(pub || priv))
             throw new IllegalArgumentException("Unknown header bytes: " + toBase58(serializedKey).substring(0, 4));
-        int depth = buffer.get() & 0xFF; // convert signed byte to positive int since depth cannot be negative
+        int depth = Byte.toUnsignedInt(buffer.get()); // convert signed byte to positive int since depth cannot be negative
         final int parentFingerprint = buffer.getInt();
         final int i = buffer.getInt();
         final ChildNumber childNumber = new ChildNumber(i);
@@ -688,7 +687,7 @@ public class DeterministicKey extends ECKey {
         checkArgument(!buffer.hasRemaining(), () ->
                 "found unexpected data in key");
         if (pub) {
-            return new DeterministicKey(path, chainCode, new LazyECPoint(ECKey.CURVE.getCurve(), data), parent, depth, parentFingerprint);
+            return new DeterministicKey(path, chainCode, new LazyECPoint(data), parent, depth, parentFingerprint);
         } else {
             return new DeterministicKey(path, chainCode, ByteUtils.bytesToBigInteger(data), parent, depth, parentFingerprint);
         }
@@ -707,14 +706,14 @@ public class DeterministicKey extends ECKey {
 
     /**
      * The creation time of a deterministic key is equal to that of its parent, unless this key is the root of a tree
-     * in which case the time is stored alongside the key as per normal, see {@link ECKey#creationTime()}.
+     * in which case the time is stored alongside the key as per normal, see {@link ECKey#getCreationTime()}.
      */
     @Override
-    public Optional<Instant> creationTime() {
+    public Optional<Instant> getCreationTime() {
         if (parent != null)
-            return parent.creationTime();
+            return parent.getCreationTime();
         else
-            return super.creationTime();
+            return super.getCreationTime();
     }
 
     /**
@@ -764,12 +763,13 @@ public class DeterministicKey extends ECKey {
         DeterministicKey other = (DeterministicKey) o;
         return super.equals(other)
                 && Arrays.equals(this.chainCode, other.chainCode)
-                && Objects.equals(this.childNumberPath, other.childNumberPath);
+                && Objects.equals(this.childNumberPath, other.childNumberPath)
+                && Objects.equals(this.depth, other.depth);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), Arrays.hashCode(chainCode), childNumberPath);
+        return Objects.hash(super.hashCode(), Arrays.hashCode(chainCode), childNumberPath, depth);
     }
 
     @Override
@@ -778,7 +778,7 @@ public class DeterministicKey extends ECKey {
         helper.add("pub", ByteUtils.formatHex(pub.getEncoded()));
         helper.add("chainCode", ByteUtils.formatHex(chainCode));
         helper.add("path", getPathAsString());
-        Optional<Instant> creationTime = this.creationTime();
+        Optional<Instant> creationTime = this.getCreationTime();
         if (!creationTime.isPresent())
             helper.add("creationTimeSeconds", "unknown");
         else if (parent != null)
