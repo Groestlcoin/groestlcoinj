@@ -234,15 +234,15 @@ public class BuildCheckpoints implements Callable<Integer> {
         checkState(manager.numCheckpoints() == expectedSize);
 
         if (params.network() == BitcoinNetwork.MAINNET) {
-            StoredBlock test = manager.getCheckpointBefore(Instant.ofEpochSecond(1390500000)); // Thu Jan 23 19:00:00 CET 2014
+            StoredBlock test = manager.getCheckpointBefore(Instant.ofEpochSecond(1411967766));
             checkState(test.getHeight() == 280224);
             checkState(test.getHeader().getHashAsString()
-                    .equals("00000000000000000b5d59a15f831e1c45cb688a4db6b0a60054d49a9997fa34"));
+                    .equals("000000000aea12e575e5494330ee1db0eaef78cef1aac92d649d36bde50add55"));
         } else if (params.network() == BitcoinNetwork.TESTNET) {
-            StoredBlock test = manager.getCheckpointBefore(Instant.ofEpochSecond(1390500000)); // Thu Jan 23 19:00:00 CET 2014
+            StoredBlock test = manager.getCheckpointBefore(Instant.ofEpochSecond(1498614567));
             checkState(test.getHeight() == 167328);
             checkState(test.getHeader().getHashAsString()
-                    .equals("0000000000035ae7d5025c2538067fe7adb1cf5d5d9c31b024137d9090ed13a9"));
+                    .equals("000000cecad233e4f261276264be8b55cdd50ce56a43a6134b1e64171560f97d"));
         } else if (params.network() == BitcoinNetwork.SIGNET) {
             StoredBlock test = manager.getCheckpointBefore(Instant.ofEpochSecond(1683726353)); // 2023-05-10
             checkState(test.getHeight() == 1199520);

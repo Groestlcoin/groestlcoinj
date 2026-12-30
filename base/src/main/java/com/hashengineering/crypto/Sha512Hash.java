@@ -35,7 +35,7 @@ import static com.google.common.base.Preconditions.checkArgument;
  * A Sha256Hash just wraps a byte[] so that equals and hashcode work correctly, allowing it to be used as keys in a
  * map. It also checks that the length is correct and provides a bit more type safety.
  */
-public class Sha512Hash implements Serializable, Comparable {
+public class Sha512Hash implements Serializable, Comparable<Sha512Hash> {
     private byte[] bytes;
     public static final Sha512Hash ZERO_HASH = new Sha512Hash(new byte[64]);
 
@@ -123,10 +123,9 @@ public class Sha512Hash implements Serializable, Comparable {
     }
 
     @Override
-    public int compareTo(Object o) {
-        checkArgument(o instanceof Sha512Hash);
+    public int compareTo(Sha512Hash o) {
         int thisCode = this.hashCode();
-        int oCode = ((Sha512Hash)o).hashCode();
+        int oCode = o.hashCode();
         return thisCode > oCode ? 1 : (thisCode == oCode ? 0 : -1);
     }
 
